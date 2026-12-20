@@ -211,7 +211,7 @@ function textResponse(body: string, contentType: string, extraHeaders?: Record<s
 }
 
 function renderLlmsTxt(origin: string, full: boolean): string {
-  const core = `# LPING Wallet (${origin})
+  const core = `# Savings Wallet (${origin})
 
 > Non-custodial Solana smart wallet powered by the audited Swig mainnet program (\`${SWIG_PROGRAM_ID}\`, \`@swig-wallet/classic\` 3.0.0) with native SIMD-0385 \`TransactionV1 (0x81)\` signing, \`TransactionV0 (0x80)\`, Legacy tx support, local AES-256-GCM vault (PBKDF2-SHA256 600,000 iterations), WebAuthn secp256r1 passkeys, recurring spend limits, and live pre-sign balance-delta simulation.
 
@@ -289,7 +289,7 @@ function buildX402(origin: string) {
 
 function buildAgentCard(origin: string) {
   return {
-    name: "LPING Wallet",
+    name: "Savings Wallet",
     description:
       "Non-custodial Solana smart wallet backed by Swig (swigypWH…) featuring native TransactionV1 (0x81) signing, pre-sign simulation, recurring spend limits, and Chrome/Brave MV3 extension.",
     url: origin,
@@ -376,7 +376,7 @@ function buildOpenApi(origin: string) {
   return {
     openapi: "3.1.0",
     info: {
-      title: "LPING Wallet",
+      title: "Savings Wallet",
       version: "1.0.0",
       description:
         "Edge shell and discovery API for wallet.lping.fun — non-custodial Swig smart wallet PWA and Chrome/Brave MV3 extension.",
@@ -447,7 +447,7 @@ function renderPrivacyHtml(origin: string): string {
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#0a0d12" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <title>Privacy Policy — LPING Wallet</title>
+  <title>Privacy Policy — Savings Wallet</title>
   <style>
     :root { color-scheme: dark; }
     * { box-sizing: border-box; }
@@ -485,14 +485,14 @@ function renderPrivacyHtml(origin: string): string {
 <body>
   <main>
     <div class="top">
-      <a class="brand" href="/">LPING Wallet</a>
+      <a class="brand" href="/">Savings Wallet</a>
       <a class="pill" href="/">Back to Wallet</a>
     </div>
     <section class="card">
       <h1>Privacy Policy</h1>
-      <div class="meta">Effective date: December 20, 2026 &middot; Applies to <code>${origin}</code> and the LPING Wallet Chrome / Brave / Firefox MV3 extension.</div>
+      <div class="meta">Effective date: December 20, 2026 &middot; Applies to <code>${origin}</code> and the Savings Wallet Chrome / Brave / Firefox MV3 extension.</div>
       <h2>1. Zero Telemetry &amp; Zero Data Collection</h2>
-      <p>LPING Wallet collects <strong>no analytics, no cookies, no trackers, no IP logs, no browsing history, and no personal data</strong>. The Firefox extension explicitly declares <code>data_collection_permissions.required: [&quot;none&quot;]</code>.</p>
+      <p>Savings Wallet collects <strong>no analytics, no cookies, no trackers, no IP logs, no browsing history, and no personal data</strong>. The Firefox extension explicitly declares <code>data_collection_permissions.required: [&quot;none&quot;]</code>.</p>
       <h2>2. Local Encrypted Key Storage</h2>
       <p>Your Solana secret keys are generated or imported locally and encrypted strictly on your device using Web Crypto <code>AES-256-GCM</code> with <code>PBKDF2-SHA256</code> (600,000 iterations, random 16-byte salt and 12-byte IV). Plaintext secret keys and vault passwords are never transmitted to any server.</p>
       <h2>3. Network Requests Initiated by the Wallet</h2>

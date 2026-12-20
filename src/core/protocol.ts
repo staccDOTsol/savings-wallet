@@ -1,8 +1,8 @@
 // Shared browser extension message protocol + storage keys for:
-//   inpage.ts (Wallet Standard "LPING Wallet") <-> content.ts <-> background.ts <-> popup.html?approval=<id>
+//   inpage.ts (Wallet Standard "Savings Wallet") <-> content.ts <-> background.ts <-> popup.html?approval=<id>
 
 export const EXT_BRIDGE_CHANNEL = "swig-lping-wallet-v1";
-export const EXT_WALLET_NAME = "LPING Wallet";
+export const EXT_WALLET_NAME = "Savings Wallet";
 export const EXT_STORAGE_SESSION_KEY = "swig_lping_unlocked_session"; // chrome.storage.session / memory only
 export const EXT_STORAGE_CONNECTED_ORIGINS_KEY = "swig_lping_origins_v1";
 export const EXT_STORAGE_APPROVALS_KEY = "swig_lping_approvals_v1";

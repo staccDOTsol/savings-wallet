@@ -1,6 +1,6 @@
 {
-  "name": "LPING Wallet",
-  "short_name": "LPING Wallet",
+  "name": "Savings Wallet",
+  "short_name": "Savings Wallet",
   "description": "Smart Solana wallet powered by Swig (swigypWH…) with native TransactionV1 (0x81), recurring spend caps, passkeys, and pre-sign simulation.",
   "start_url": "/",
   "scope": "/",

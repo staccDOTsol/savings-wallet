@@ -133,7 +133,7 @@ export async function createPasskeyAuthority(label = "Device Passkey"): Promise<
   const cred = (await navigator.credentials.create({
     publicKey: {
       challenge,
-      rp: { name: "LPING Wallet", id: rpId },
+      rp: { name: "Savings Wallet", id: rpId },
       user: { id: userId, name: label, displayName: label },
       pubKeyCredParams: [{ type: "public-key", alg: -7 }], // ES256 (secp256r1)
       authenticatorSelection: {

@@ -26,13 +26,13 @@ export function TopBar({
         onClick={onResetBrand}
         className="sw-brand"
         style={{ background: "none", border: "none", padding: 0 }}
-        aria-label="LPING Wallet home"
+        aria-label="Savings Wallet home"
       >
         <span className="sw-brand-mark" style={{ color: "var(--accent)" }}>
           <WalletGlyph size={14} />
         </span>
         <span>
-          LPING <span className="sw-brand-sub">Wallet</span>
+          Savings <span className="sw-brand-sub">Wallet</span>
         </span>
       </button>
 
