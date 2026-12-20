@@ -123,7 +123,7 @@ function enqueueApproval(approval: PendingApproval): Promise<BridgeResponse> {
 async function executeApprovedAction(approval: PendingApproval): Promise<unknown> {
   const cfg = await loadWalletConfig(vaultStorage);
   if (!vault.isUnlocked) {
-    throw new Error("Vault is locked — unlock Swig LPING before approving");
+    throw new Error("Vault is locked — unlock LPING Wallet before approving");
   }
   await resetAutoLock();
   const active = vault.getActiveAccount();

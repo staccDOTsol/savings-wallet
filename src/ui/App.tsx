@@ -745,7 +745,7 @@ export function App({ mode }: AppProps) {
         instructions: [SystemProgram.transfer({ fromPubkey: fromPk, toPubkey: toPk, lamports })],
       }).compileToV0Message();
       const wire = new VersionedTransaction(msg).serialize();
-      await previewWire(wire, "Swig Wallet (transfer)");
+      await previewWire(wire, "LPING Wallet (transfer)");
     } catch (err) {
       setSendError(err instanceof Error ? err.message : "Failed to build transfer");
     } finally {
@@ -914,7 +914,7 @@ export function App({ mode }: AppProps) {
         return;
       }
       if (!unlocked || !eoaAddress) {
-        reply(false, undefined, "Unlock Swig Wallet first");
+        reply(false, undefined, "Unlock LPING Wallet first");
         return;
       }
       if (request.method === "connect") {

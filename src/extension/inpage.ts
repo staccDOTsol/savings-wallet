@@ -45,7 +45,7 @@ function sendBridge(method: BridgeRequest["method"], params?: BridgeRequest["par
   return new Promise((resolve, reject) => {
     const timer = window.setTimeout(() => {
       pending.delete(id);
-      reject(new Error(`Swig LPING request timed out (${method})`));
+      reject(new Error(`LPING Wallet request timed out (${method})`));
     }, 180_000);
     pending.set(id, {
       resolve: (v) => {
@@ -69,7 +69,7 @@ window.addEventListener("message", (event: MessageEvent) => {
   if (!entry) return;
   pending.delete(data.id);
   if (data.ok) entry.resolve(data.result);
-  else entry.reject(new Error(data.error || "Swig LPING request rejected"));
+  else entry.reject(new Error(data.error || "LPING Wallet request rejected"));
 });
 
 const SUPPORTED_CHAINS = ["solana:mainnet", "solana:devnet"] as const;
@@ -111,7 +111,7 @@ async function connectFn(opts?: { silent?: boolean; onlyIfTrusted?: boolean }) {
   const res = (await sendBridge("connect", {
     onlyIfTrusted: Boolean(opts?.silent || opts?.onlyIfTrusted),
   })) as { publicKey: string };
-  if (!res?.publicKey) throw new Error("Swig LPING did not return a public key");
+  if (!res?.publicKey) throw new Error("LPING Wallet did not return a public key");
   connectedAccounts = [makeAccount(res.publicKey)];
   emitChange();
   return { accounts: connectedAccounts };

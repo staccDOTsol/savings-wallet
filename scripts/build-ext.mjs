@@ -96,15 +96,15 @@ function renderIconPng(size) {
 function makeBaseManifest() {
   return {
     manifest_version: 3,
-    name: "Swig Wallet (lping)",
-    short_name: "Swig LPING",
-    version: "1.0.0",
+    name: "LPING Wallet",
+    short_name: "LPING",
+    version: "1.0.1",
     description:
-      "Non-custodial Solana smart wallet backed by Swig (swigypWH…) with native SIMD-0385 TransactionV1 (0x81) Wallet Standard signing.",
+      "Non-custodial Solana wallet with SIMD-0385 TransactionV1 (0x81) signing, pre-sign sim, xNFT launcher, and .stacc/Tor tools.",
     permissions: ["storage"],
     host_permissions: ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
     action: {
-      default_title: "Swig Wallet (lping)",
+      default_title: "LPING Wallet",
       default_popup: "popup.html",
       default_icon: {
         16: "icons/icon-16.png",
