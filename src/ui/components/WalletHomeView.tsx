@@ -214,8 +214,22 @@ export function WalletHomeView({
               <div className="sw-row-left">
                 <span
                   className={`sw-avatar ${tok.highlight === "torosol" ? "sw-avatar--accent" : ""}`}
+                  style={tok.logoUrl ? { padding: 0, overflow: "hidden" } : undefined}
                 >
-                  {tok.symbol.slice(0, 4)}
+                  {tok.logoUrl ? (
+                    <img
+                      src={tok.logoUrl}
+                      alt={tok.symbol}
+                      width={28}
+                      height={28}
+                      style={{ width: "100%", height: "100%", objectFit: "cover", borderRadius: "50%" }}
+                      onError={(e) => {
+                        e.currentTarget.style.display = "none";
+                      }}
+                    />
+                  ) : (
+                    tok.symbol.slice(0, 4)
+                  )}
                 </span>
                 <div className="sw-row-meta">
                   <span className="sw-row-title">

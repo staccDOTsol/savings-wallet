@@ -948,6 +948,92 @@ export default {
       return jsonResponse({ ok: false, error: "on-chain xNFT index not published" }, 404);
     }
 
+    if (path === "/api/token-meta") {
+      const raw = (url.searchParams.get("mints") ?? "").trim();
+      const mints = Array.from(
+        new Set(raw.split(",").map((s) => s.trim()).filter((s) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s))),
+      ).slice(0, 50);
+      if (mints.length === 0) {
+        return jsonResponse({ ok: false, error: "Provide ?mints=MINT1,MINT2 (valid base58)" }, 400);
+      }
+      const cacheKey = new Request(`${origin}/api/token-meta?mints=${mints.sort().join(",")}`, { method: "GET" });
+      const edgeCache = (caches as unknown as { default?: Cache }).default;
+      if (edgeCache) {
+        const hit = await edgeCache.match(cacheKey);
+        if (hit) return hit;
+      }
+      const meta: Record<string, { symbol: string; name: string; logoUrl: string | null; uri?: string | null }> = {};
+      try {
+        const jRes = await fetch(`https://lite-api.jup.ag/tokens/v2/search?query=${encodeURIComponent(mints.join(","))}`, {
+          headers: { accept: "application/json" },
+          signal: AbortSignal.timeout(7_000),
+        });
+        if (jRes.ok) {
+          const rows = (await jRes.json()) as Array<{ id?: string; symbol?: string; name?: string; icon?: string }>;
+          for (const row of Array.isArray(rows) ? rows : []) {
+            if (!row?.id || !mints.includes(row.id)) continue;
+            const icon = typeof row.icon === "string" && /^https:\/\//i.test(row.icon) ? row.icon : null;
+            meta[row.id] = {
+              symbol: String(row.symbol || "").slice(0, 24),
+              name: String(row.name || "").slice(0, 64),
+              logoUrl: icon,
+            };
+          }
+        }
+      } catch {
+        // fallback to on-chain T22 metadata below
+      }
+      const missing = mints.filter((m) => !meta[m]);
+      if (missing.length > 0) {
+        try {
+          const rpcRes = await fetch("https://api.mainnet.solana.com", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "getMultipleAccounts",
+              params: [missing.slice(0, 25), { encoding: "jsonParsed", commitment: "confirmed" }],
+            }),
+            signal: AbortSignal.timeout(6_000),
+          });
+          if (rpcRes.ok) {
+            const j = (await rpcRes.json()) as {
+              result?: { value?: Array<{ data?: { parsed?: { info?: { extensions?: Array<{ extension?: string; state?: { name?: string; symbol?: string; uri?: string } }> } } } } | null> };
+            };
+            const vals = j.result?.value ?? [];
+            vals.forEach((v, idx) => {
+              const exts = v?.data?.parsed?.info?.extensions ?? [];
+              const tm = exts.find((e) => e.extension === "tokenMetadata")?.state;
+              if (tm && (tm.symbol || tm.name)) {
+                meta[missing[idx]] = {
+                  symbol: String(tm.symbol || "").slice(0, 24),
+                  name: String(tm.name || "").slice(0, 64),
+                  logoUrl: null,
+                  uri: typeof tm.uri === "string" && /^https:\/\//i.test(tm.uri) ? tm.uri : null,
+                };
+              }
+            });
+          }
+        } catch {
+          // leave unresolved
+        }
+      }
+      const ttl = Object.keys(meta).length > 0 ? 86_400 : 600;
+      const resp = new Response(JSON.stringify({ ok: true, count: Object.keys(meta).length, meta }), {
+        status: 200,
+        headers: {
+          ...CORS_HEADERS,
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": `public, max-age=${ttl}`,
+        },
+      });
+      if (edgeCache) {
+        await edgeCache.put(cacheKey, resp.clone()).catch(() => {});
+      }
+      return resp;
+    }
+
     if (path === "/api/ouija-directory") {
       const regReq = new Request(new URL("/ouija/directory.json", request.url), {
         method: "GET",

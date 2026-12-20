@@ -48,6 +48,7 @@ export interface TokenBalanceRow {
   isOrcaPosition?: boolean;
   highlight?: "torosol" | "orca_locked";
   tokenAccount: string;
+  logoUrl?: string | null;
 }
 
 export interface WalletPortfolio {

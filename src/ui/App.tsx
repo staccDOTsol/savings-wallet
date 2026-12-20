@@ -481,12 +481,13 @@ export function App({ mode }: AppProps) {
     })();
 
     if (pendingApprovalParam) {
-      void sendPopupMsg<{ ok?: boolean; approval?: PendingApproval }>({
+      void sendPopupMsg<({ ok?: boolean; approval?: PendingApproval | null } & Partial<PendingApproval>)>({
         type: "swig:getApproval",
         id: pendingApprovalParam,
       }).then((resp) => {
-        if (alive && resp?.approval) {
-          void hydratePendingApproval(resp.approval);
+        const found = resp?.approval ?? (resp?.id && resp?.kind ? (resp as PendingApproval) : null);
+        if (alive && found) {
+          void hydratePendingApproval(found);
         }
       });
     }

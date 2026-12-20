@@ -350,7 +350,7 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
     }
     case "swig:getApproval": {
       const entry = pendingApprovals.get(msg.id);
-      return entry?.approval ?? null;
+      return entry ? { ok: true, approval: entry.approval } : { ok: false, approval: null };
     }
     case "swig:setAutoApprove": {
       const cfg = await loadWalletConfig(vaultStorage);

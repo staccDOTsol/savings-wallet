@@ -78,6 +78,27 @@ async function fetchJupPrices(mints: string[]): Promise<Record<string, number>> 
   }
 }
 
+async function fetchTokenMeta(
+  mints: string[],
+): Promise<Record<string, { symbol?: string; name?: string; logoUrl?: string | null }>> {
+  const unique = Array.from(new Set(mints)).filter((m) => !KNOWN_TOKENS[m]).slice(0, 50);
+  if (unique.length === 0) return {};
+  const isExt = typeof location !== "undefined" && /^(chrome|moz)-extension:/i.test(location.protocol);
+  const base = isExt ? "https://wallet.lping.fun" : "";
+  try {
+    const res = await fetch(`${base}/api/token-meta?mints=${encodeURIComponent(unique.join(","))}`, {
+      headers: { accept: "application/json" },
+    });
+    if (!res.ok) return {};
+    const j = (await res.json()) as {
+      meta?: Record<string, { symbol?: string; name?: string; logoUrl?: string | null }>;
+    };
+    return j?.meta && typeof j.meta === "object" ? j.meta : {};
+  } catch {
+    return {};
+  }
+}
+
 export async function fetchWalletPortfolio(
   address: string,
   rpcUrl: string = DEFAULT_RPC_URL,
@@ -165,7 +186,10 @@ export async function fetchWalletPortfolio(
     });
   }
 
-  const prices = await fetchJupPrices(mintsToPrice);
+  const [prices, metaMap] = await Promise.all([
+    fetchJupPrices(mintsToPrice),
+    fetchTokenMeta(mintsToPrice),
+  ]);
   const solPriceUsd = prices[WSOL_MINT] ?? null;
   const solUsd = solPriceUsd !== null ? solBalance * solPriceUsd : null;
 
@@ -173,6 +197,12 @@ export async function fetchWalletPortfolio(
   let anyPrice = solUsd !== null;
 
   for (const tok of tokens) {
+    const meta = metaMap[tok.mint];
+    if (meta && !KNOWN_TOKENS[tok.mint]) {
+      if (meta.symbol) tok.symbol = meta.symbol;
+      if (meta.name) tok.name = meta.name;
+      if (meta.logoUrl) tok.logoUrl = meta.logoUrl;
+    }
     const p = prices[tok.mint] ?? null;
     tok.priceUsd = p;
     if (p !== null) {
