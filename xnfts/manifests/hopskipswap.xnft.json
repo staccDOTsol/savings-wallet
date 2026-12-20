@@ -1,0 +1,21 @@
+{
+  "kind": "app",
+  "tag": "defi",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "HopSkipSwap",
+  "description": "Multi-hop Solana swap experiments",
+  "website": "https://hopskipswap.fun",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://hopskipswap.fun"
+    }
+  },
+  "icon": {
+    "md": "https://hopskipswap.fun/favicon.svg"
+  },
+  "programIds": [],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "Multi-hop Solana swap experiments (read/x402 preset)."
+}

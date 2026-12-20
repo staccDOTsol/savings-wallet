@@ -1,0 +1,11 @@
+node_modules/
+dist-ext/
+dist-ext-chrome/
+dist-ext-firefox/
+dist-pwa/
+dist-worker/
+.wrangler/
+public/*.zip
+.env*
+.DS_Store
+*.log

@@ -1,0 +1,21 @@
+{
+  "kind": "app",
+  "tag": "none",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "FullStacc Radio",
+  "description": "24/7 radio & live ecosystem audio",
+  "website": "https://fullstacc.fun",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://fullstacc.fun"
+    }
+  },
+  "icon": {
+    "md": "https://fullstacc.fun/favicon.svg"
+  },
+  "programIds": [],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "24/7 radio & live ecosystem audio stream."
+}

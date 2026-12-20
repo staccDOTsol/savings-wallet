@@ -1,0 +1,21 @@
+{
+  "kind": "app",
+  "tag": "none",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "TikPump",
+  "description": "Video token feed & social launch",
+  "website": "https://tikpump.video",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://tikpump.video"
+    }
+  },
+  "icon": {
+    "md": "https://tikpump.video/favicon.svg"
+  },
+  "programIds": [],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "Video token feed & social launch discovery (read/x402 preset)."
+}

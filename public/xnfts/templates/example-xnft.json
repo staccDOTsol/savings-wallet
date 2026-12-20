@@ -1,0 +1,20 @@
+{
+  "id": "my-solana-xnft",
+  "name": "My Solana xNFT",
+  "shortName": "MyApp",
+  "origin": "https://example.com",
+  "iconText": "APP",
+  "accentColor": "#A3E635",
+  "category": "tools",
+  "embeddable": true,
+  "chain": "solana",
+  "verifiedPrograms": false,
+  "programIds": [],
+  "programLabels": [],
+  "solRecurringCapLamports": "50000000",
+  "solRecurringCapUi": "0.05 SOL / 24h",
+  "sessionDurationLabel": "24h",
+  "author": "your-handle",
+  "description": "One-sentence description of what your xNFT does for Solana users.",
+  "status": "wip"
+}

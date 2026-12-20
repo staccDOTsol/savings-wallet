@@ -1,0 +1,21 @@
+{
+  "kind": "app",
+  "tag": "none",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "MoneyWeather",
+  "description": "Live market climate & liquidity radar",
+  "website": "https://moneyweather.fun",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://moneyweather.fun"
+    }
+  },
+  "icon": {
+    "md": "https://moneyweather.fun/favicon.svg"
+  },
+  "programIds": [],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "Live market climate & liquidity radar (read/x402 preset)."
+}

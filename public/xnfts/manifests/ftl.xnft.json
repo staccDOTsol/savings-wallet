@@ -1,0 +1,21 @@
+{
+  "kind": "app",
+  "tag": "none",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "Holosol FTL",
+  "description": "Fast tx landing & RPC endpoint",
+  "website": "https://ftl.holosol.xyz",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://ftl.holosol.xyz"
+    }
+  },
+  "icon": {
+    "md": "https://ftl.holosol.xyz/favicon.svg"
+  },
+  "programIds": [],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "Fast tx landing & RPC endpoint companion."
+}

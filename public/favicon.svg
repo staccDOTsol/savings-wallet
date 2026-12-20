@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Swig LPING Wallet">
+  <rect width="64" height="64" rx="16" fill="#0a0d12"/>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="none" stroke="rgba(163,230,53,0.34)" stroke-width="2"/>
+  <rect x="14" y="18" width="36" height="28" rx="8" fill="#161c25" stroke="rgba(255,255,255,0.12)" stroke-width="2"/>
+  <rect x="33" y="27" width="19" height="10" rx="5" fill="#11161d" stroke="#a3e635" stroke-width="2"/>
+  <circle cx="39" cy="32" r="2.8" fill="#bef264"/>
+  <path d="M22 18l3-5h14l3 5" fill="none" stroke="#a3e635" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

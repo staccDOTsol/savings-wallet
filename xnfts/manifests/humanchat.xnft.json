@@ -1,0 +1,21 @@
+{
+  "kind": "app",
+  "tag": "none",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "humanchat.fyi",
+  "description": "HumanChat room & social widget (opens",
+  "website": "https://humanchat.fyi",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://humanchat.fyi"
+    }
+  },
+  "icon": {
+    "md": "https://humanchat.fyi/favicon.svg"
+  },
+  "programIds": [],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "HumanChat room & social widget (opens in tab)."
+}

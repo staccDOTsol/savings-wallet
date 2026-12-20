@@ -1,0 +1,20 @@
+{
+  "kind": "app",
+  "tag": "game",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "QwenCoin Games",
+  "description": "QwenCoin x402 game endpoints & arcade.",
+  "website": "https://qwencoin-games.jarettrsdunn.workers.dev",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://qwencoin-games.jarettrsdunn.workers.dev"
+    }
+  },
+  "icon": {
+    "md": "https://qwencoin-games.jarettrsdunn.workers.dev/favicon.svg"
+  },
+  "programIds": [],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55"
+}

@@ -1,0 +1,24 @@
+{
+  "kind": "app",
+  "tag": "defi",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "LP Gobbler",
+  "description": "Self-signed permanent LP lock hub on",
+  "website": "https://lping.fun",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://lping.fun"
+    }
+  },
+  "icon": {
+    "md": "https://lping.fun/favicon.svg"
+  },
+  "programIds": [
+    "ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ",
+    "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc"
+  ],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "Self-signed permanent LP lock hub on Solana."
+}

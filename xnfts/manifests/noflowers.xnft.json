@@ -1,0 +1,21 @@
+{
+  "kind": "app",
+  "tag": "game",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "noflowers.fyi",
+  "description": "Elysium 99901 EVM arcade & mYIELD (uses",
+  "website": "https://noflowers.fyi",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://noflowers.fyi"
+    }
+  },
+  "icon": {
+    "md": "https://noflowers.fyi/favicon.svg"
+  },
+  "programIds": [],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "Elysium 99901 EVM arcade & mYIELD (uses EVM wallet, not Swig Solana)."
+}

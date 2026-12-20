@@ -1,0 +1,20 @@
+{
+  "kind": "app",
+  "tag": "none",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "Yap",
+  "description": "Yap social stream & feed.",
+  "website": "https://yap.jarettrsdunn.workers.dev",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://yap.jarettrsdunn.workers.dev"
+    }
+  },
+  "icon": {
+    "md": "https://yap.jarettrsdunn.workers.dev/favicon.svg"
+  },
+  "programIds": [],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55"
+}

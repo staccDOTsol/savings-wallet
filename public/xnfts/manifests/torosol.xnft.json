@@ -1,0 +1,26 @@
+{
+  "kind": "app",
+  "tag": "defi",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "toroSOL",
+  "description": "Token-2022 liquid staking token on",
+  "website": "https://torosol.fun",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://torosol.fun"
+    }
+  },
+  "icon": {
+    "md": "https://torosol.fun/favicon.svg"
+  },
+  "programIds": [
+    "62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP",
+    "Fwd8W2RJ3ptGutucK1aTUYfe8iXj37WtjQBzUx7awF9K",
+    "SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY",
+    "ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ"
+  ],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "Token-2022 liquid staking token on Sanctum SP12tWFx with burn-loop NAV."
+}

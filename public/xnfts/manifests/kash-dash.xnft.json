@@ -1,0 +1,23 @@
+{
+  "kind": "app",
+  "tag": "game",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "Kash Dash",
+  "description": "On-chain Kash Dash arcade game",
+  "website": "https://kash-dash.jarettrsdunn.workers.dev",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://kash-dash.jarettrsdunn.workers.dev"
+    }
+  },
+  "icon": {
+    "md": "https://kash-dash.jarettrsdunn.workers.dev/favicon.svg"
+  },
+  "programIds": [
+    "7LHp1cBFPnEMvyLHbbQ9qsXtDby8JdTv1QFrYkcNDPeN"
+  ],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "On-chain Kash Dash arcade game (7LHp1cBF verified executable)."
+}

@@ -1,0 +1,25 @@
+{
+  "kind": "app",
+  "tag": "defi",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "LPING JUP",
+  "description": "Swap & lock forever via ETZVHjJs + Orca",
+  "website": "https://jup.lping.fun",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://jup.lping.fun"
+    }
+  },
+  "icon": {
+    "md": "https://jup.lping.fun/favicon.svg"
+  },
+  "programIds": [
+    "ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ",
+    "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
+    "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"
+  ],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "Swap & lock forever via ETZVHjJs + Orca 12Nq + Jupiter v6 (0x81 native)."
+}

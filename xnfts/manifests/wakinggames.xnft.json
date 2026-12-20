@@ -1,0 +1,20 @@
+{
+  "kind": "app",
+  "tag": "game",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "WakingGames",
+  "description": "WakingGames x402 mini-game hub.",
+  "website": "https://wakinggames-games.jarettrsdunn.workers.dev",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://wakinggames-games.jarettrsdunn.workers.dev"
+    }
+  },
+  "icon": {
+    "md": "https://wakinggames-games.jarettrsdunn.workers.dev/favicon.svg"
+  },
+  "programIds": [],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55"
+}

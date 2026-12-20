@@ -1,0 +1,21 @@
+{
+  "kind": "app",
+  "tag": "game",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "Wave0 Games",
+  "description": "Wave0 arcade suite with x402 play",
+  "website": "https://wave0-games.jarettrsdunn.workers.dev",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://wave0-games.jarettrsdunn.workers.dev"
+    }
+  },
+  "icon": {
+    "md": "https://wave0-games.jarettrsdunn.workers.dev/favicon.svg"
+  },
+  "programIds": [],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "Wave0 arcade suite with x402 play endpoints."
+}

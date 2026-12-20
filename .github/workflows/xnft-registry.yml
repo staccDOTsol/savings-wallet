@@ -1,0 +1,25 @@
+name: Validate xNFT Registry
+
+on:
+  pull_request:
+    paths:
+      - "xnfts/**"
+      - "scripts/validate-xnfts.mjs"
+      - "src/core/**"
+  push:
+    branches: [main]
+    paths:
+      - "xnfts/**"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: node scripts/validate-xnfts.mjs
+      - run: npm run typecheck
+      - run: npm test

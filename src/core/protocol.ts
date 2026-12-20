@@ -1,0 +1,104 @@
+// Shared browser extension message protocol + storage keys for:
+//   inpage.ts (Wallet Standard "Swig LPING") <-> content.ts <-> background.ts <-> popup.html?approval=<id>
+
+export const EXT_BRIDGE_CHANNEL = "swig-lping-wallet-v1";
+export const EXT_WALLET_NAME = "Swig LPING";
+export const EXT_STORAGE_SESSION_KEY = "swig_lping_unlocked_session"; // chrome.storage.session / memory only
+export const EXT_STORAGE_CONNECTED_ORIGINS_KEY = "swig_lping_origins_v1";
+export const EXT_STORAGE_APPROVALS_KEY = "swig_lping_approvals_v1";
+
+export type ApprovalKind =
+  | "connect"
+  | "signMessage"
+  | "signTransaction"
+  | "signAllTransactions"
+  | "signAndSendTransaction"
+  | "signTransactionV1"
+  | "signAndSendTransactionV1"
+  | "requestAppSession";
+
+export interface PendingApproval {
+  id: string;
+  kind: ApprovalKind;
+  origin: string;
+  createdAt: number;
+  /** Base64 wire transactions (1+ for signAllTransactions) */
+  txsBase64?: string[];
+  /** Base64 message bytes for signMessage */
+  messageBase64?: string;
+  /** App ID requested for scoped Swig session key preset */
+  appId?: string;
+}
+
+export interface BridgeRequest {
+  channel: typeof EXT_BRIDGE_CHANNEL;
+  direction: "page-to-ext";
+  id: string;
+  method:
+    | "connect"
+    | "disconnect"
+    | "getStatus"
+    | "signMessage"
+    | "signTransaction"
+    | "signAllTransactions"
+    | "signAndSendTransaction"
+    | "signTransactionV1"
+    | "signAndSendTransactionV1"
+    | "requestAppSession";
+  params?: {
+    onlyIfTrusted?: boolean;
+    messageBase64?: string;
+    txBase64?: string;
+    txsBase64?: string[];
+    appId?: string;
+  };
+}
+
+export interface BridgeResponse {
+  channel: typeof EXT_BRIDGE_CHANNEL;
+  direction: "ext-to-page";
+  id: string;
+  ok: boolean;
+  result?: unknown;
+  error?: string;
+}
+
+import type { AutoApproveRule } from "./config.ts";
+
+export type PopupMessage =
+  | { type: "swig:getState" }
+  | { type: "swig:unlock"; password: string }
+  | { type: "swig:lock" }
+  | { type: "swig:getApproval"; id: string }
+  | {
+      type: "swig:resolveApproval";
+      id: string;
+      approved: boolean;
+      error?: string;
+      enableAutoApprove?: boolean;
+      autoApproveMaxLamports?: string;
+    }
+  | { type: "swig:setAutoLock"; minutes: number }
+  | {
+      type: "swig:setAutoApprove";
+      origin?: string;
+      global?: boolean;
+      enabled: boolean;
+      maxLamportsPerTx?: string;
+    }
+  | { type: "swig:clearAutoApprove"; origin?: string }
+  | { type: "swig:vaultUpdated" };
+
+export interface PopupBackgroundState {
+  hasVault: boolean;
+  unlocked: boolean;
+  activePubkey: string | null;
+  activeSwigAddress: string | null;
+  pendingCount: number;
+  pendingApprovals: PendingApproval[];
+  connectedOrigins: string[];
+  rpcUrl: string;
+  autoLockMinutes: number;
+  autoApproveGlobal: boolean;
+  autoApproveOrigins: Record<string, AutoApproveRule>;
+}

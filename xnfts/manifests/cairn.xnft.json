@@ -1,0 +1,21 @@
+{
+  "kind": "app",
+  "tag": "defi",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "Cairn Flowboard",
+  "description": "Cairn Flowboard companion for",
+  "website": "https://cairn.surebets.fun",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://cairn.surebets.fun"
+    }
+  },
+  "icon": {
+    "md": "https://cairn.surebets.fun/favicon.svg"
+  },
+  "programIds": [],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "Cairn Flowboard companion for surebets.fun (opens in tab)."
+}

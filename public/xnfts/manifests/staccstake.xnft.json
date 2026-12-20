@@ -1,0 +1,21 @@
+{
+  "kind": "app",
+  "tag": "defi",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "StaccStake",
+  "description": "LST staking dashboard (read/x402 preset",
+  "website": "https://staccstake.fun",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://staccstake.fun"
+    }
+  },
+  "icon": {
+    "md": "https://staccstake.fun/favicon.svg"
+  },
+  "programIds": [],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "LST staking dashboard (read/x402 preset \u2014 unverified program IDs excluded)."
+}

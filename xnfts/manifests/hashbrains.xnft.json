@@ -1,0 +1,20 @@
+{
+  "kind": "app",
+  "tag": "none",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "HashBrains",
+  "description": "HashBrains interactive hub & AI tools.",
+  "website": "https://hashbrains.fun",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://hashbrains.fun"
+    }
+  },
+  "icon": {
+    "md": "https://hashbrains.fun/favicon.svg"
+  },
+  "programIds": [],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55"
+}

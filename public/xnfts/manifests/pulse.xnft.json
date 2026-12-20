@@ -1,0 +1,26 @@
+{
+  "kind": "app",
+  "tag": "defi",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "Holosol Pulse",
+  "description": "Live Holosol & toroSOL protocol pulse",
+  "website": "https://pulse.holosol.xyz",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://pulse.holosol.xyz"
+    }
+  },
+  "icon": {
+    "md": "https://pulse.holosol.xyz/favicon.svg"
+  },
+  "programIds": [
+    "62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP",
+    "4GMGc9aorW8GAWhAY3GrskuEX5PWnxwka9XGvYvz8Fvj",
+    "HKiSnPXaozmjKS3LavS4ic6w5JghC15gQKX7RYAwC24V",
+    "Fwd8W2RJ3ptGutucK1aTUYfe8iXj37WtjQBzUx7awF9K"
+  ],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "Live Holosol & toroSOL protocol pulse actions."
+}

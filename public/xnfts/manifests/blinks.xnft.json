@@ -1,0 +1,21 @@
+{
+  "kind": "app",
+  "tag": "none",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "Holosol Blinks",
+  "description": "Solana Actions / Blinks hub (read/x402",
+  "website": "https://blinks.holosol.xyz",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://blinks.holosol.xyz"
+    }
+  },
+  "icon": {
+    "md": "https://blinks.holosol.xyz/favicon.svg"
+  },
+  "programIds": [],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "Solana Actions / Blinks hub (read/x402 preset)."
+}

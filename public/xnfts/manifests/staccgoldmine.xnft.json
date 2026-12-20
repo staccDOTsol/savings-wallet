@@ -1,0 +1,21 @@
+{
+  "kind": "app",
+  "tag": "game",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "Stacc Goldmine",
+  "description": "Interactive Stacc Goldmine game",
+  "website": "https://staccgoldmine.fun",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://staccgoldmine.fun"
+    }
+  },
+  "icon": {
+    "md": "https://staccgoldmine.fun/favicon.svg"
+  },
+  "programIds": [],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "Interactive Stacc Goldmine game (read/x402 preset)."
+}

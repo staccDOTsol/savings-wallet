@@ -1,0 +1,23 @@
+{
+  "kind": "app",
+  "tag": "game",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "StarsWar",
+  "description": "On-chain StarsWar game backed by",
+  "website": "https://starswar.holosol.xyz",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://starswar.holosol.xyz"
+    }
+  },
+  "icon": {
+    "md": "https://starswar.holosol.xyz/favicon.svg"
+  },
+  "programIds": [
+    "Hbu4EByGc17GxHYyiazxDMvtL6VvKxV4aRsZW95uzfu7"
+  ],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "On-chain StarsWar game backed by Hbu4EByG & toroSOL."
+}

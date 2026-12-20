@@ -1,0 +1,27 @@
+{
+  "kind": "app",
+  "tag": "defi",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "live.nash.trading",
+  "description": "Live Nash trading terminal with",
+  "website": "https://live.nash.trading",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://live.nash.trading"
+    }
+  },
+  "icon": {
+    "md": "https://live.nash.trading/favicon.svg"
+  },
+  "programIds": [
+    "34xEGh8xQdeovFrvP4owSYFsSFWRXyPbfeRe23qHWsbT",
+    "8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ",
+    "9ThRixp46TwtAhjxn2apyojMogQr3vvXUCBCsNrhFSgC",
+    "62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP",
+    "4GMGc9aorW8GAWhAY3GrskuEX5PWnxwka9XGvYvz8Fvj"
+  ],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "Live Nash trading terminal with verified Solana programs."
+}

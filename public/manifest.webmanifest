@@ -1,0 +1,19 @@
+{
+  "name": "Swig Wallet — lping Edition",
+  "short_name": "Swig Wallet",
+  "description": "Smart Solana wallet powered by Swig (swigypWH…) with native TransactionV1 (0x81), recurring spend caps, passkeys, and pre-sign simulation.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0a0d12",
+  "theme_color": "#0a0d12",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

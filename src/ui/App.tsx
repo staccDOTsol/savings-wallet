@@ -1,0 +1,1350 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Connection, Keypair, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import {
+  APP_SCOPES,
+  validateAppSessionRequest,
+} from "../core/app-scopes.ts";
+import { buildAutoSavePlan, type AutoSavePlan } from "../core/auto-save.ts";
+import {
+  DEFAULT_RPC_URL,
+  HOLOSOL_TREASURY,
+  KNOWN_TOKENS,
+  WSOL_MINT,
+  SWIG_PROGRAM_ID,
+  shortAddr,
+} from "./constants.ts";
+import { EncryptedVault, createDefaultStorage } from "../core/vault.ts";
+import {
+  EST_CREATE_SWIG_RENT_LAMPORTS,
+  buildActionsFromPreset,
+  buildAddRoleTx,
+  buildAuthorityInfo,
+  buildRemoveRoleTx,
+  createSwig,
+  deriveSwigIdFromOwner,
+  deriveSwigPdaFromId,
+  fetchSwigState,
+  type DecodedSwigRole as CoreSwigRole,
+  type SwigPresetId,
+} from "../core/swig.ts";
+import { inspectSquadsAccount } from "../core/squads.ts";
+import {
+  decodeTxSummary,
+  sendAndConfirmWire,
+  signWireTransaction,
+  simulateTx,
+  type SimulationResult,
+} from "../core/tx-engine.ts";
+import { decodeBase64, encodeBase64 } from "../core/codec.ts";
+import type { PendingApproval, PopupMessage } from "../core/protocol.ts";
+import { useModulesMatrix } from "./hooks/useModulesMatrix.ts";
+import { useAutoApprove } from "./hooks/useAutoApprove.ts";
+import { useTorConfig } from "./hooks/useTorConfig.ts";
+import { fetchWalletPortfolio } from "./rpc/portfolio.ts";
+import { TopBar } from "./components/TopBar.tsx";
+import { OnboardingView } from "./components/OnboardingView.tsx";
+import { WalletHomeView } from "./components/WalletHomeView.tsx";
+import { RulesView } from "./components/RulesView.tsx";
+import { SendView } from "./components/SendView.tsx";
+import { ApprovalView } from "./components/ApprovalView.tsx";
+import { ModulesDrawer } from "./components/ModulesDrawer.tsx";
+import { ExtensionCard } from "./components/ExtensionCard.tsx";
+import { ConnectedAppsCard, type AppScopeItem } from "./components/ConnectedAppsCard.tsx";
+import { LiveCountersStrip } from "./components/LiveCountersStrip.tsx";
+import { XnftLauncherView, type XnftBridgeHandlerParams } from "./components/XnftLauncherView.tsx";
+import { OuijaPanel } from "./components/OuijaPanel.tsx";
+import type {
+  ActiveAccountMode,
+  AppTab,
+  ApprovalRequest,
+  AutoSaveLegPreview,
+  AutoSavePreview,
+  DecodedSwigRole,
+  RulePresetId,
+  SimDelta,
+  SimulationPreview,
+  SquadsAccountState,
+  SwigAccountState,
+  WalletMode,
+  WalletPortfolio,
+  XnftEntry,
+} from "./types.ts";
+
+const EMPTY_PORTFOLIO: WalletPortfolio = {
+  address: "",
+  solBalance: 0,
+  solPriceUsd: null,
+  solUsd: null,
+  totalUsd: null,
+  tokens: [],
+  nfts: [],
+  loading: false,
+  error: null,
+  asOf: null,
+};
+
+const EMPTY_SWIG: SwigAccountState = {
+  deployed: false,
+  pda: "",
+  swigIdHex: "",
+  walletAddress: "",
+  rentEstimateLamports: Number(EST_CREATE_SWIG_RENT_LAMPORTS),
+  roles: [],
+  loading: false,
+  error: null,
+};
+
+const EMPTY_SQUADS: SquadsAccountState = {
+  deployed: false,
+  pda: "",
+  owner: null,
+  lamports: 0,
+  dataLen: 0,
+  verifiedProgram: false,
+  loading: false,
+  error: null,
+};
+
+const DEFAULT_APP_SCOPES: AppScopeItem[] = APP_SCOPES.map((s) => ({
+  appId: s.id,
+  label: s.origin.replace(/^https?:\/\//, ""),
+  origin: s.origin,
+  dailySolCapLamports: Number(s.solRecurringCapLamports),
+  sessionHours: s.sessionDurationLabel === "7d" ? 168 : 24,
+  programs: s.destinationAllowlist ? [...s.programIds, ...s.destinationAllowlist] : [...s.programIds],
+  note: s.note,
+}));
+
+function isSafeRpcUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function getExtRuntime(): typeof chrome.runtime | null {
+  const g = globalThis as unknown as {
+    browser?: { runtime?: typeof chrome.runtime };
+    chrome?: { runtime?: typeof chrome.runtime };
+  };
+  return g.browser?.runtime ?? g.chrome?.runtime ?? null;
+}
+
+function sendPopupMsg<T = unknown>(msg: PopupMessage): Promise<T | null> {
+  const runtime = getExtRuntime();
+  if (!runtime?.sendMessage) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      runtime.sendMessage(msg, (resp: unknown) => {
+        resolve((resp ?? null) as T | null);
+      });
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function mapCoreRole(r: CoreSwigRole, activePubkey: string): DecodedSwigRole {
+  const authType: DecodedSwigRole["authorityType"] = r.authorityType.includes("Passkey")
+    ? "secp256r1"
+    : r.authorityType.includes("Ed25519")
+      ? "Ed25519"
+      : "Unknown";
+  const firstSol = r.solLimits[0];
+  const actionsSummary: string[] = [];
+  if (r.isRoot) actionsSummary.push("All");
+  else if (r.canManageAuthority) actionsSummary.push("Manage Authority");
+  if (r.isSessionBased) actionsSummary.push("Session");
+  if (r.programAll) actionsSummary.push("All Programs");
+
+  return {
+    roleId: r.id,
+    authorityType: authType,
+    authorityPubkey: r.authorityAddress || r.signerAddress,
+    isCurrentSigner: r.signerAddress === activePubkey,
+    isRoot: r.isRoot,
+    solLimitRemainingLamports: firstSol?.remainingLamports ?? null,
+    solLimitMaxLamports: firstSol?.recurringAmountLamports ?? firstSol?.remainingLamports ?? null,
+    solLimitWindowSlots: firstSol?.windowSlots ? Number(firstSol.windowSlots) : null,
+    allowedPrograms: r.allowedPrograms.map((p) => p.programId),
+    expirySlot: r.expirationSlot ? Number(r.expirationSlot) : null,
+    actionsSummary,
+  };
+}
+
+function mapSimResult(sim: SimulationResult, ownerAddr?: string): SimulationPreview {
+  const deltas: SimDelta[] = [];
+  let hiddenRentCount = 0;
+  for (const ld of sim.lamportDeltas) {
+    const isPrimary =
+      ld.label === "Fee Payer" ||
+      ld.label === "Swig Smart Account" ||
+      ld.label === "Holosol Treasury";
+    if (!isPrimary) {
+      hiddenRentCount++;
+      continue;
+    }
+    if (ld.deltaLamports === 0n && ld.label !== "Fee Payer") continue;
+    deltas.push({
+      label: ld.label,
+      symbol: "SOL",
+      deltaUi: Number(ld.deltaLamports) / 1e9,
+      isRisk: sim.hasUnexpectedOutflow && ld.deltaLamports < 0n,
+    });
+  }
+  for (const td of sim.tokenDeltas) {
+    if (td.mint === "11111111111111111111111111111111") continue;
+    if (ownerAddr && td.owner !== ownerAddr) continue;
+    const known = KNOWN_TOKENS[td.mint];
+    const decimals = known?.decimals ?? 6;
+    const ui = Number(td.deltaAmount) / 10 ** decimals;
+    if (!Number.isFinite(ui) || Math.abs(ui) > 1e11) continue;
+    if (!known && Math.abs(ui) < 1e-6) continue;
+    deltas.push({
+      label: known ? known.symbol : shortAddr(td.mint, 4, 3),
+      symbol: known?.symbol ?? (td.program === "token22" ? "T22" : "SPL"),
+      mint: td.mint,
+      deltaUi: ui,
+      isRisk: false,
+    });
+  }
+  if (hiddenRentCount > 0 && deltas.length === 0) {
+    deltas.push({ label: `${hiddenRentCount} account updates`, symbol: "SOL", deltaUi: 0 });
+  }
+
+  return {
+    attempted: sim.attempted,
+    ok: sim.ok,
+    err: sim.riskWarnings.length > 0 ? sim.riskWarnings.join(" · ") : sim.err,
+    unitsConsumed: sim.unitsConsumed,
+    feeLamports: 5_000,
+    rentLamports: 0,
+    deltas,
+    programs: sim.programIds,
+    logs: sim.logs,
+  };
+}
+
+function mapAutoSavePlan(plan: AutoSavePlan): AutoSavePreview {
+  const mapLeg = (leg: AutoSavePlan["inLeg"]): AutoSaveLegPreview | null => {
+    if (!leg) return null;
+    const scale = 10 ** leg.decimals;
+    return {
+      direction: leg.side,
+      symbol: leg.symbol,
+      mint: leg.mint,
+      decimals: leg.decimals,
+      deltaAbsUi: Number(leg.absAtomic) / scale,
+      bps: leg.bps,
+      lockUi: Number(leg.totalLockAtomic) / scale,
+      userSaveUi: Number(leg.userSaveAtomic) / scale,
+      rake331nUi: Number(leg.rake331nAtomic) / scale,
+    };
+  };
+  return {
+    enabled: plan.enabled,
+    mode:
+      plan.mode === "disabled" || plan.mode === "none"
+        ? "no-delta"
+        : plan.mode,
+    legsMask: plan.legsMask,
+    inBps: plan.inLeg?.bps ?? 45,
+    outBps: plan.outLeg?.bps ?? 45,
+    inLeg: mapLeg(plan.inLeg),
+    outLeg: mapLeg(plan.outLeg),
+    lockWireBase64: plan.lockWireBase64,
+    note: plan.note,
+  };
+}
+
+function presetToCore(preset: RulePresetId): SwigPresetId {
+  switch (preset) {
+    case "daily_sol":
+      return "daily_sol_cap";
+    case "swap_lock_only":
+      return "swap_lock_only";
+    case "session_24h":
+      return "session_24h";
+    case "recovery":
+      return "recovery";
+  }
+}
+
+interface AppProps {
+  mode: WalletMode;
+}
+
+export function App({ mode }: AppProps) {
+  const vaultRef = useRef<EncryptedVault | null>(null);
+  if (!vaultRef.current) {
+    vaultRef.current = new EncryptedVault({ storage: createDefaultStorage() });
+  }
+
+  const { matrix, toggleEngine, toggleModule, resetMatrix, activeCount } = useModulesMatrix();
+  const autoApproveHook = useAutoApprove();
+  const torHook = useTorConfig();
+  const [xnftOuijaOpen, setXnftOuijaOpen] = useState(false);
+
+  const [rpcUrl, setRpcUrl] = useState(DEFAULT_RPC_URL);
+  const [booted, setBooted] = useState(false);
+  const [vaultExists, setVaultExists] = useState(false);
+  const [unlocked, setUnlocked] = useState(false);
+  const [watchOnly, setWatchOnly] = useState(false);
+  const [eoaAddress, setEoaAddress] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [tab, setTab] = useState<AppTab>("home");
+  const [activeMode, setActiveMode] = useState<ActiveAccountMode>("swig");
+  const [modulesOpen, setModulesOpen] = useState(false);
+
+  const [portfolio, setPortfolio] = useState<WalletPortfolio>(EMPTY_PORTFOLIO);
+  const [swigState, setSwigState] = useState<SwigAccountState>(EMPTY_SWIG);
+  const [squadsState, setSquadsState] = useState<SquadsAccountState>(EMPTY_SQUADS);
+
+  const [approval, setApproval] = useState<ApprovalRequest | null>(null);
+  const [extApprovalId, setExtApprovalId] = useState<string | null>(null);
+  const [approvalBusy, setApprovalBusy] = useState(false);
+  const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<{ kind: "accent" | "danger"; text: string } | null>(null);
+
+  const [sendBusy, setSendBusy] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [swapLockBusy, setSwapLockBusy] = useState(false);
+  const [swapLockStatus, setSwapLockStatus] = useState<string | null>(null);
+  const [busyPreset, setBusyPreset] = useState<RulePresetId | "create" | number | null>(null);
+  const [rulesError, setRulesError] = useState<string | null>(null);
+  const [appScopes, setAppScopes] = useState<AppScopeItem[]>(DEFAULT_APP_SCOPES);
+  const [xnfts, setXnfts] = useState<XnftEntry[]>([]);
+  const [xnftsLoading, setXnftsLoading] = useState(true);
+  const [activeXnft, setActiveXnft] = useState<XnftEntry | null>(null);
+  const pendingXnftReplyRef = useRef<((ok: boolean, result?: unknown, error?: string) => void) | null>(null);
+
+  const urlParams = useMemo(() => new URLSearchParams(window.location.search), []);
+  const pendingApprovalParam = urlParams.get("approval");
+  const effectiveRpc = isSafeRpcUrl(rpcUrl) ? rpcUrl : DEFAULT_RPC_URL;
+
+  const hydratePendingApproval = useCallback(
+    async (pending: PendingApproval) => {
+      const txB64 = pending.txsBase64?.[0];
+      if (pending.kind === "signMessage") {
+        let msgText = "(binary payload)";
+        if (pending.messageBase64) {
+          try {
+            msgText = new TextDecoder().decode(decodeBase64(pending.messageBase64));
+          } catch {
+            msgText = pending.messageBase64;
+          }
+        }
+        setApproval({
+          id: pending.id,
+          origin: pending.origin,
+          kind: "signMessage",
+          version: "legacy",
+          wireBytes: pending.messageBase64 ? decodeBase64(pending.messageBase64).length : 0,
+          maxWireBytes: 4096,
+          signerCount: 1,
+          existingSigCount: 0,
+          messageText: msgText,
+          simulation: null,
+          createdAt: pending.createdAt,
+        });
+        setExtApprovalId(pending.id);
+        return;
+      }
+
+      if (pending.kind === "connect" || pending.kind === "requestAppSession") {
+        let msgText = `Connect wallet to ${pending.origin}`;
+        let errText: string | null = null;
+        if (pending.kind === "requestAppSession") {
+          const check = validateAppSessionRequest(pending.appId ?? "", pending.origin);
+          if (!check.ok) {
+            errText = check.error;
+            msgText = `Blocked session request for "${pending.appId ?? ""}"`;
+          } else {
+            msgText = `Grant ${check.scope.sessionDurationLabel} session (${check.scope.solRecurringCapUi}) to ${check.scope.name}${check.originWarning ? ` — WARNING: ${check.originWarning}` : ""}`;
+          }
+        }
+        setApproval({
+          id: pending.id,
+          origin: pending.origin,
+          kind: "signMessage",
+          version: "legacy",
+          wireBytes: 0,
+          maxWireBytes: 4096,
+          signerCount: 1,
+          existingSigCount: 0,
+          messageText: msgText,
+          simulation: null,
+          createdAt: pending.createdAt,
+        });
+        setApprovalError(errText);
+        setExtApprovalId(pending.id);
+        return;
+      }
+
+      if (!txB64) return;
+      try {
+        const wire = decodeBase64(txB64);
+        const summary = decodeTxSummary(wire);
+        const sim = matrix.modules.txSim
+          ? await simulateTx(wire, {
+              rpcUrl: effectiveRpc,
+              swigAddress: swigState.deployed ? swigState.pda : undefined,
+            })
+          : null;
+
+        const autoSave = sim
+          ? mapAutoSavePlan(
+              buildAutoSavePlan({
+                summary,
+                sim,
+                user: eoaAddress || summary.feePayer,
+                enabled: matrix.modules.autoSave,
+              }),
+            )
+          : null;
+
+        setApproval({
+          id: pending.id,
+          origin: pending.origin,
+          kind:
+            pending.kind === "signAndSendTransaction" || pending.kind === "signAndSendTransactionV1"
+              ? "signAndSendTransaction"
+              : pending.kind === "signAllTransactions"
+                ? "signAllTransactions"
+                : "signTransaction",
+          version: summary.version === 1 ? "v1" : summary.version === 0 ? "v0" : "legacy",
+          wireBase64: txB64,
+          wireBytes: summary.byteLength,
+          maxWireBytes: summary.maxByteLength,
+          signerCount: summary.numRequiredSignatures,
+          existingSigCount: summary.preSignedIndexes.length,
+          activeRoleLabel: activeMode === "swig" && swigState.deployed ? "Swig PDA role" : "Direct EOA signer",
+          simulation: sim ? mapSimResult(sim, eoaAddress || summary.feePayer) : null,
+          autoSave,
+          createdAt: pending.createdAt,
+        });
+        setExtApprovalId(pending.id);
+      } catch (err) {
+        setApprovalError(err instanceof Error ? err.message : "Failed to parse incoming transaction");
+      }
+    },
+    [activeMode, appScopes, effectiveRpc, matrix.modules.txSim, swigState.deployed, swigState.pda],
+  );
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const exists = await vaultRef.current!.exists();
+        if (!alive) return;
+        setVaultExists(exists);
+      } finally {
+        if (alive) setBooted(true);
+      }
+    })();
+
+    if (mode === "pwa") {
+      fetch("/api/app-scopes", { headers: { accept: "application/json" } })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { scopes?: AppScopeItem[] } | null) => {
+          if (alive && data?.scopes && Array.isArray(data.scopes) && data.scopes.length > 0) {
+            setAppScopes(data.scopes);
+          }
+        })
+        .catch(() => {
+          // keep defaults
+        });
+    }
+
+    // Load open xNFT registry (works in both PWA and MV3 extension popup!)
+    const registryUrls = mode === "popup" ? ["./xnfts/registry.json", "https://wallet.lping.fun/api/xnfts"] : ["/xnfts/registry.json", "/api/xnfts"];
+    (async () => {
+      for (const u of registryUrls) {
+        try {
+          const r = await fetch(u, { headers: { accept: "application/json" } });
+          if (!r.ok) continue;
+          const raw = (await r.json()) as XnftEntry[] | { apps?: XnftEntry[]; xnfts?: XnftEntry[] };
+          const list = Array.isArray(raw) ? raw : raw.apps ?? raw.xnfts ?? [];
+          if (alive && list.length > 0) {
+            setXnfts(list);
+            break;
+          }
+        } catch {
+          // try fallback URL
+        }
+      }
+      if (alive) setXnftsLoading(false);
+    })();
+
+    if (pendingApprovalParam) {
+      void sendPopupMsg<{ ok?: boolean; approval?: PendingApproval }>({
+        type: "swig:getApproval",
+        id: pendingApprovalParam,
+      }).then((resp) => {
+        if (alive && resp?.approval) {
+          void hydratePendingApproval(resp.approval);
+        }
+      });
+    }
+
+    return () => {
+      alive = false;
+    };
+  }, [hydratePendingApproval, mode, pendingApprovalParam]);
+
+  const refreshBalances = useCallback(
+    async (addr: string) => {
+      if (!addr) return;
+      setPortfolio((prev) => ({ ...prev, address: addr, loading: true, error: null }));
+      try {
+        const data = await fetchWalletPortfolio(addr, effectiveRpc);
+        setPortfolio(data);
+      } catch (err) {
+        setPortfolio((prev) => ({
+          ...prev,
+          loading: false,
+          error: err instanceof Error ? err.message : "Failed to sync balances",
+        }));
+      }
+    },
+    [effectiveRpc],
+  );
+
+  const refreshPolicyState = useCallback(
+    async (ownerAddr: string) => {
+      if (!ownerAddr) return;
+      if (matrix.engines.swig) {
+        setSwigState((prev) => ({ ...prev, loading: true, error: null }));
+        try {
+          const swigId = await deriveSwigIdFromOwner(ownerAddr);
+          const pda = deriveSwigPdaFromId(swigId);
+          const st = await fetchSwigState(pda, effectiveRpc);
+          setSwigState({
+            deployed: st.exists,
+            pda: st.swigAddress,
+            swigIdHex: Array.from(swigId, (b) => b.toString(16).padStart(2, "0")).join(""),
+            walletAddress: st.walletAddress ?? ownerAddr,
+            rentEstimateLamports: Number(EST_CREATE_SWIG_RENT_LAMPORTS),
+            roles: st.roles.map((r) => mapCoreRole(r, ownerAddr)),
+            loading: false,
+            error: null,
+          });
+        } catch (err) {
+          setSwigState((prev) => ({
+            ...prev,
+            loading: false,
+            error: err instanceof Error ? err.message : "Swig account lookup failed",
+          }));
+        }
+      }
+
+      if (matrix.engines.squads) {
+        setSquadsState((prev) => ({ ...prev, loading: true, pda: ownerAddr }));
+        try {
+          const info = await inspectSquadsAccount(ownerAddr, effectiveRpc);
+          setSquadsState({
+            deployed: info.isSquadsOwned,
+            pda: ownerAddr,
+            owner: info.owner,
+            lamports: info.lamports,
+            dataLen: info.dataLength,
+            verifiedProgram: info.isSquadsOwned,
+            loading: false,
+            error: null,
+          });
+        } catch (err) {
+          setSquadsState((prev) => ({
+            ...prev,
+            loading: false,
+            error: err instanceof Error ? err.message : "Squads check failed",
+          }));
+        }
+      }
+    },
+    [effectiveRpc, matrix.engines.squads, matrix.engines.swig],
+  );
+
+  useEffect(() => {
+    if (!unlocked || !eoaAddress) return;
+    const balAddr =
+      activeMode === "swig" && swigState.deployed && swigState.pda ? swigState.pda : eoaAddress;
+    void refreshBalances(balAddr);
+  }, [unlocked, eoaAddress, activeMode, swigState.deployed, swigState.pda, refreshBalances]);
+
+  useEffect(() => {
+    if (!unlocked || !eoaAddress) return;
+    void refreshPolicyState(eoaAddress);
+  }, [unlocked, eoaAddress, refreshPolicyState]);
+
+  const handleUnlock = async (password: string) => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await vaultRef.current!.unlock(password);
+      const acct = vaultRef.current!.getActiveAccount();
+      setEoaAddress(acct.pubkey);
+      setWatchOnly(acct.kind === "watch");
+      setUnlocked(true);
+      setStatusBanner(null);
+      if (mode === "popup") void sendPopupMsg({ type: "swig:unlock", password });
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Failed to unlock vault");
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleCreateVault = async (password: string) => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await vaultRef.current!.createWithNewKeypair(password, "Main Key");
+      const acct = vaultRef.current!.getActiveAccount();
+      setEoaAddress(acct.pubkey);
+      setWatchOnly(false);
+      setVaultExists(true);
+      setUnlocked(true);
+      setStatusBanner({ kind: "accent", text: `Vault created: ${shortAddr(acct.pubkey, 6, 4)}` });
+      if (mode === "popup") {
+        void sendPopupMsg({ type: "swig:vaultUpdated" });
+        void sendPopupMsg({ type: "swig:unlock", password });
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Failed to create vault");
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleImportSecretKey = async (secretInput: string, password: string) => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await vaultRef.current!.createWithSecretKey(password, secretInput, "Imported Key");
+      const acct = vaultRef.current!.getActiveAccount();
+      setEoaAddress(acct.pubkey);
+      setWatchOnly(false);
+      setVaultExists(true);
+      setUnlocked(true);
+      setStatusBanner({ kind: "accent", text: `Imported: ${shortAddr(acct.pubkey, 6, 4)}` });
+      if (mode === "popup") {
+        void sendPopupMsg({ type: "swig:vaultUpdated" });
+        void sendPopupMsg({ type: "swig:unlock", password });
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Invalid secret key");
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleImportWatchOnly = async (pubkey: string) => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const pk = new PublicKey(pubkey);
+      setEoaAddress(pk.toBase58());
+      setWatchOnly(true);
+      setUnlocked(true);
+      setStatusBanner(null);
+    } catch {
+      setAuthError("Invalid Solana public key.");
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleLock = () => {
+    vaultRef.current!.lock();
+    setUnlocked(false);
+    setApproval(null);
+    setStatusBanner(null);
+    setTab("home");
+    if (mode === "popup") void sendPopupMsg({ type: "swig:lock" });
+  };
+
+  const handleResetVault = async () => {
+    await vaultRef.current!.clear();
+    setVaultExists(false);
+    setUnlocked(false);
+    setEoaAddress("");
+    setWatchOnly(false);
+    setPortfolio(EMPTY_PORTFOLIO);
+    setSwigState(EMPTY_SWIG);
+    setStatusBanner(null);
+    if (mode === "popup") void sendPopupMsg({ type: "swig:vaultUpdated" });
+  };
+
+  const previewWire = async (wire: Uint8Array, origin: string, rentLamports = 0, extraNote?: string) => {
+    const summary = decodeTxSummary(wire);
+    const sim = matrix.modules.txSim
+      ? await simulateTx(wire, {
+          rpcUrl: effectiveRpc,
+          swigAddress: swigState.deployed ? swigState.pda : undefined,
+        })
+      : null;
+
+    const previewSim: SimulationPreview | null = sim
+      ? { ...mapSimResult(sim, eoaAddress || summary.feePayer), rentLamports }
+      : {
+          attempted: false,
+          ok: true,
+          err: null,
+          unitsConsumed: null,
+          feeLamports: 5_000,
+          rentLamports,
+          deltas: [],
+          programs: summary.programIds,
+          logs: [],
+        };
+
+    const autoSave = sim
+      ? mapAutoSavePlan(
+          buildAutoSavePlan({
+            summary,
+            sim,
+            user: eoaAddress || summary.feePayer,
+            enabled: matrix.modules.autoSave,
+          }),
+        )
+      : null;
+
+    setApproval({
+      id: `local-${Date.now()}`,
+      origin: extraNote ? `${origin} · ${extraNote}` : origin,
+      kind: "inAppPreview",
+      version: summary.version === 1 ? "v1" : summary.version === 0 ? "v0" : "legacy",
+      wireBase64: encodeBase64(wire),
+      wireBytes: summary.byteLength,
+      maxWireBytes: summary.maxByteLength,
+      signerCount: summary.numRequiredSignatures,
+      existingSigCount: summary.preSignedIndexes.length,
+      activeRoleLabel: activeMode === "swig" && swigState.deployed ? "Swig PDA role" : "Direct EOA signer",
+      simulation: previewSim,
+      autoSave,
+      createdAt: Date.now(),
+    });
+  };
+
+  const handlePreviewSend = async (toAddress: string, amountSol: string) => {
+    setSendBusy(true);
+    setSendError(null);
+    try {
+      const fromPk = new PublicKey(eoaAddress);
+      const toPk = new PublicKey(toAddress);
+      const lamports = Math.round(Number(amountSol) * 1e9);
+      const conn = new Connection(effectiveRpc, "confirmed");
+      const { blockhash } = await conn.getLatestBlockhash("confirmed");
+      const msg = new TransactionMessage({
+        payerKey: fromPk,
+        recentBlockhash: blockhash,
+        instructions: [SystemProgram.transfer({ fromPubkey: fromPk, toPubkey: toPk, lamports })],
+      }).compileToV0Message();
+      const wire = new VersionedTransaction(msg).serialize();
+      await previewWire(wire, "Swig Wallet (transfer)");
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : "Failed to build transfer");
+    } finally {
+      setSendBusy(false);
+    }
+  };
+
+  const handleQuickSwapLock = async () => {
+    if (!eoaAddress) return;
+    setSwapLockBusy(true);
+    setSwapLockStatus(null);
+    try {
+      const res = await fetch("https://jup.lping.fun/api/build-tx", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          user: eoaAddress,
+          inputMint: WSOL_MINT,
+          outputMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          amount: "50000000",
+          inBps: 45,
+          outBps: 45,
+          slippageBps: 50,
+          tierId: "adaptive-12y-1032",
+          txFormat: "v1",
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        v1WireBase64?: string;
+        disclosure?: { estimatedRentLamports?: string };
+      };
+      if (!res.ok || !json.ok || !json.v1WireBase64) {
+        throw new Error(json.error ?? `jup.lping.fun returned HTTP ${res.status}`);
+      }
+      const rentLam = Number(json.disclosure?.estimatedRentLamports ?? "0") || 0;
+      await previewWire(decodeBase64(json.v1WireBase64), "https://jup.lping.fun", rentLam, "45/45 lock");
+    } catch (err) {
+      setSwapLockStatus(err instanceof Error ? err.message : "Could not build 0x81 swap-lock tx");
+    } finally {
+      setSwapLockBusy(false);
+    }
+  };
+
+  const handleCreateSwig = async () => {
+    setBusyPreset("create");
+    setRulesError(null);
+    try {
+      const built = await createSwig({
+        payer: eoaAddress,
+        rootAuthority: buildAuthorityInfo({ kind: "ed25519", pubkey: eoaAddress }),
+        rpcUrl: effectiveRpc,
+        format: "v0",
+      });
+      await previewWire(
+        built.wireBytes,
+        "Swig Program (create)",
+        Number(built.estimatedRentLamports),
+      );
+    } catch (err) {
+      setRulesError(err instanceof Error ? err.message : "Failed to build Swig create tx");
+    } finally {
+      setBusyPreset(null);
+    }
+  };
+
+  const handleAddPreset = async (preset: RulePresetId) => {
+    if (!swigState.deployed) return;
+    setBusyPreset(preset);
+    setRulesError(null);
+    try {
+      const tempSession = Keypair.generate();
+      const built = await buildAddRoleTx({
+        swigAddress: swigState.pda,
+        payer: eoaAddress,
+        actingRoleId: swigState.roles.find((r) => r.isRoot)?.roleId ?? 0,
+        newAuthorityInfo: buildAuthorityInfo({
+          kind: preset === "session_24h" ? "ed25519_session" : "ed25519",
+          pubkey: tempSession.publicKey.toBase58(),
+        }),
+        actions: buildActionsFromPreset(presetToCore(preset)),
+        rpcUrl: effectiveRpc,
+        format: "v0",
+      });
+      await previewWire(
+        built.wireBytes,
+        `Swig Rule (${preset})`,
+        0,
+        `Delegate ${shortAddr(tempSession.publicKey.toBase58(), 4, 4)}`,
+      );
+    } catch (err) {
+      setRulesError(err instanceof Error ? err.message : "Failed to build add-role tx");
+    } finally {
+      setBusyPreset(null);
+    }
+  };
+
+  const handleRevokeRole = async (roleId: number) => {
+    if (!swigState.deployed) return;
+    setBusyPreset(roleId);
+    setRulesError(null);
+    try {
+      const built = await buildRemoveRoleTx({
+        swigAddress: swigState.pda,
+        payer: eoaAddress,
+        actingRoleId: swigState.roles.find((r) => r.isRoot)?.roleId ?? 0,
+        roleToRemoveId: roleId,
+        rpcUrl: effectiveRpc,
+        format: "v0",
+      });
+      await previewWire(built.wireBytes, `Swig Revoke Role #${roleId}`);
+    } catch (err) {
+      setRulesError(err instanceof Error ? err.message : "Failed to build revoke-role tx");
+    } finally {
+      setBusyPreset(null);
+    }
+  };
+
+  const handleGrantApp = async (appId: string) => {
+    if (!swigState.deployed) return;
+    const scope = appScopes.find((s) => s.appId === appId);
+    if (!scope) return;
+    setRulesError(null);
+    try {
+      const sessionKp = Keypair.generate();
+      const built = await buildAddRoleTx({
+        swigAddress: swigState.pda,
+        payer: eoaAddress,
+        actingRoleId: swigState.roles.find((r) => r.isRoot)?.roleId ?? 0,
+        newAuthorityInfo: buildAuthorityInfo({
+          kind: "ed25519_session",
+          pubkey: sessionKp.publicKey.toBase58(),
+        }),
+        actions: buildActionsFromPreset("session_24h", {
+          solCapLamports: BigInt(scope.dailySolCapLamports),
+          programIds: scope.programs.filter((p) => p !== HOLOSOL_TREASURY),
+        }),
+        rpcUrl: effectiveRpc,
+        format: "v0",
+      });
+      await previewWire(
+        built.wireBytes,
+        `Grant ${scope.label}`,
+        0,
+        `${(scope.dailySolCapLamports / 1e9).toFixed(2)} SOL/24h`,
+      );
+    } catch (err) {
+      setRulesError(err instanceof Error ? err.message : "Failed to build scoped session tx");
+    }
+  };
+
+  const handleXnftBridgeRequest = useCallback(
+    async ({ app, origin, request, reply }: XnftBridgeHandlerParams) => {
+      if (request.method === "getStatus") {
+        reply(true, {
+          connected: unlocked && Boolean(eoaAddress),
+          publicKey: unlocked ? eoaAddress : null,
+          swigAddress: swigState.deployed ? swigState.pda : null,
+          supportsTransactionV1: true,
+        });
+        return;
+      }
+      if (request.method === "disconnect") {
+        reply(true, { disconnected: true });
+        return;
+      }
+      if (!unlocked || !eoaAddress) {
+        reply(false, undefined, "Unlock Swig Wallet first");
+        return;
+      }
+      if (request.method === "connect") {
+        reply(true, { publicKey: eoaAddress, swigAddress: swigState.deployed ? swigState.pda : null });
+        return;
+      }
+      // Route signing / session requests directly through ApprovalView (with deltas + Auto-Save!)
+      pendingXnftReplyRef.current = reply;
+      if (request.method === "signMessage") {
+        const msgB64 = request.params?.messageBase64 ?? "";
+        let msgText = "(binary payload)";
+        try {
+          msgText = new TextDecoder().decode(decodeBase64(msgB64));
+        } catch {
+          msgText = msgB64;
+        }
+        setApproval({
+          id: request.id,
+          origin,
+          kind: "signMessage",
+          version: "legacy",
+          wireBytes: msgB64 ? decodeBase64(msgB64).length : 0,
+          maxWireBytes: 4096,
+          signerCount: 1,
+          existingSigCount: 0,
+          messageText: msgText,
+          simulation: null,
+          createdAt: Date.now(),
+        });
+        return;
+      }
+      if (request.method === "requestAppSession") {
+        const check = validateAppSessionRequest(request.params?.appId ?? app.id, origin);
+        if (!check.ok) {
+          pendingXnftReplyRef.current = null;
+          reply(false, undefined, check.error);
+          return;
+        }
+        setApproval({
+          id: request.id,
+          origin,
+          kind: "signMessage",
+          version: "legacy",
+          wireBytes: 0,
+          maxWireBytes: 4096,
+          signerCount: 1,
+          existingSigCount: 0,
+          messageText: `Grant ${check.scope.sessionDurationLabel} session (${check.scope.solRecurringCapUi}) to ${check.scope.name}${check.originWarning ? ` — WARNING: ${check.originWarning}` : ""}`,
+          simulation: null,
+          createdAt: Date.now(),
+        });
+        return;
+      }
+      const txB64 = request.params?.txBase64 ?? request.params?.txsBase64?.[0];
+      if (!txB64) {
+        pendingXnftReplyRef.current = null;
+        reply(false, undefined, "Missing transaction bytes");
+        return;
+      }
+      try {
+        await previewWire(decodeBase64(txB64), origin, 0, app.shortName);
+      } catch (err) {
+        pendingXnftReplyRef.current = null;
+        reply(false, undefined, err instanceof Error ? err.message : "Failed to parse transaction");
+      }
+    },
+    [unlocked, eoaAddress, swigState.deployed, swigState.pda],
+  );
+
+  const handleApprove = async (opts?: { enableOriginAutoApprove?: boolean }) => {
+    if (!approval) return;
+    setApprovalBusy(true);
+    setApprovalError(null);
+    try {
+      if (extApprovalId) {
+        const resp = await sendPopupMsg<{ ok?: boolean; error?: string }>({
+          type: "swig:resolveApproval",
+          id: extApprovalId,
+          approved: true,
+          ...(opts?.enableOriginAutoApprove ? { enableAutoApprove: true } : {}),
+        });
+        if (!resp?.ok) throw new Error(resp?.error ?? "Background worker rejected approval");
+        window.close();
+        return;
+      }
+
+      if (approval.kind === "signMessage") {
+        const reply = pendingXnftReplyRef.current;
+        pendingXnftReplyRef.current = null;
+        reply?.(true, { approved: true, publicKey: eoaAddress });
+        setApproval(null);
+        return;
+      }
+
+      if (!approval.wireBase64) throw new Error("No transaction wire bytes attached.");
+      const kp = vaultRef.current!.getActiveKeypair();
+      const signedWire = await signWireTransaction(decodeBase64(approval.wireBase64), kp);
+      const result = await sendAndConfirmWire(signedWire, effectiveRpc);
+      const xnftReply = pendingXnftReplyRef.current;
+      pendingXnftReplyRef.current = null;
+      xnftReply?.(true, {
+        signature: result.signature,
+        signedTxBase64: encodeBase64(signedWire),
+      });
+      setStatusBanner({
+        kind: "accent",
+        text: `Confirmed (${result.slot}): ${shortAddr(result.signature, 8, 6)}`,
+      });
+      setApproval(null);
+      setTab("home");
+      void refreshBalances(eoaAddress);
+      void refreshPolicyState(eoaAddress);
+    } catch (err) {
+      setApprovalError(err instanceof Error ? err.message : "Failed to sign & broadcast transaction");
+    } finally {
+      setApprovalBusy(false);
+    }
+  };
+
+  const handleReject = () => {
+    if (extApprovalId) {
+      void sendPopupMsg({ type: "swig:resolveApproval", id: extApprovalId, approved: false }).then(() => {
+        window.close();
+      });
+      return;
+    }
+    const xnftReply = pendingXnftReplyRef.current;
+    pendingXnftReplyRef.current = null;
+    xnftReply?.(false, undefined, "User rejected request");
+    setApproval(null);
+    setExtApprovalId(null);
+    setApprovalError(null);
+  };
+
+  const showSideColumn = mode === "pwa" && tab !== "xnfts";
+
+  return (
+    <div className={`sw-shell ${mode === "popup" ? "sw-shell--popup" : ""}`}>
+      <TopBar
+        mode={mode}
+        unlocked={unlocked}
+        modulesOpen={modulesOpen}
+        onToggleModules={() => setModulesOpen((v) => !v)}
+        onLock={handleLock}
+        onResetBrand={() => {
+          setApproval(null);
+          setTab("home");
+        }}
+      />
+
+      <main
+        className={`sw-stage ${
+          mode === "popup"
+            ? "sw-stage--popup"
+            : tab === "xnfts"
+              ? "sw-stage--xnft"
+              : !showSideColumn
+                ? "sw-stage--solo"
+                : ""
+        }`}
+      >
+        <div className="sw-primary-col">
+          {modulesOpen && (
+            <ModulesDrawer
+              matrix={matrix}
+              activeCount={activeCount}
+              rpcUrl={rpcUrl}
+              autoApprove={autoApproveHook.state}
+              onToggleEngine={toggleEngine}
+              onToggleModule={toggleModule}
+              onToggleGlobalAutoApprove={(en) => autoApproveHook.setGlobalAutoApprove(en)}
+              onRevokeAutoApproveOrigin={(orig) => autoApproveHook.setOriginAutoApprove(orig, false)}
+              onRevokeAllAutoApprove={() => autoApproveHook.revokeAll()}
+              onReset={resetMatrix}
+              onClose={() => setModulesOpen(false)}
+              onRpcChange={(next) => setRpcUrl(next)}
+            />
+          )}
+
+          {statusBanner && !approval && (
+            <div className={`sw-alert ${statusBanner.kind === "danger" ? "sw-alert--danger" : "sw-alert--accent"}`}>
+              {statusBanner.text}
+            </div>
+          )}
+
+          {!booted ? (
+            <section className="sw-card">
+              <div className="sw-row-sub">Loading vault…</div>
+            </section>
+          ) : approval ? (
+            <ApprovalView
+              request={approval}
+              txSimEnabled={matrix.modules.txSim}
+              autoSaveEnabled={matrix.modules.autoSave}
+              readOnly={watchOnly}
+              originAutoApproved={autoApproveHook.isOriginAllowed(approval.origin)}
+              onToggleAutoSave={(next) => {
+                if (next !== matrix.modules.autoSave) toggleModule("autoSave");
+              }}
+              busy={approvalBusy}
+              error={watchOnly ? "Watch-only wallet — preview only (cannot sign)." : approvalError}
+              onApprove={(opts) => {
+                if (opts?.enableOriginAutoApprove) {
+                  autoApproveHook.setOriginAutoApprove(approval.origin, true);
+                }
+                if (!watchOnly) void handleApprove(opts);
+              }}
+              onReject={handleReject}
+            />
+          ) : !unlocked && tab !== "xnfts" ? (
+            <>
+              <LiveCountersStrip apiBase={mode === "popup" ? "https://wallet.lping.fun" : ""} />
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <button
+                  type="button"
+                  className="sw-btn sw-btn--xs sw-btn--accent-outline"
+                  onClick={() => setTab("xnfts")}
+                >
+                  Browse {xnfts.length || 35} xNFTs →
+                </button>
+              </div>
+              <OnboardingView
+                vaultExists={vaultExists}
+                busy={authBusy}
+                error={authError}
+                onUnlock={handleUnlock}
+                onCreateVault={handleCreateVault}
+                onImportSecretKey={handleImportSecretKey}
+                onImportWatchOnly={handleImportWatchOnly}
+                onResetVault={vaultExists ? () => void handleResetVault() : undefined}
+              />
+            </>
+          ) : !unlocked && tab === "xnfts" ? (
+            <>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <nav className="sw-tabs" style={{ flex: 1, gridTemplateColumns: "repeat(2, 1fr)" }} aria-label="Wallet views">
+                  <button type="button" className="sw-tab" onClick={() => setTab("home")}>
+                    Unlock
+                  </button>
+                  <button type="button" className="sw-tab sw-tab--active" onClick={() => setTab("xnfts")}>
+                    <span>xNFTs</span>
+                    <span className="sw-tab-count tnum">{xnfts.length || 35}</span>
+                  </button>
+                </nav>
+                <button
+                  type="button"
+                  className={`sw-btn sw-btn--sm ${xnftOuijaOpen ? "sw-btn--accent-outline" : ""}`}
+                  style={{ height: 40, fontSize: 11, padding: "0 10px" }}
+                  onClick={() => setXnftOuijaOpen((v) => !v)}
+                >
+                  .stacc · Tor
+                </button>
+              </div>
+              {xnftOuijaOpen && (
+                <OuijaPanel
+                  walletAddress={eoaAddress || undefined}
+                  rpcUrl={effectiveRpc}
+                  tor={torHook.tor}
+                  onToggleTor={torHook.setEnabled}
+                  onToggleTor2web={torHook.setTor2webFallback}
+                  compact
+                />
+              )}
+              <XnftLauncherView
+                entries={xnfts}
+                loading={xnftsLoading}
+                activeApp={activeXnft}
+                autoSaveOn={matrix.modules.autoSave}
+                onSelectApp={setActiveXnft}
+                onBridgeRequest={(params) => void handleXnftBridgeRequest(params)}
+              />
+            </>
+          ) : (
+            <>
+              <nav className="sw-tabs" aria-label="Wallet views">
+                <button
+                  type="button"
+                  className={`sw-tab ${tab === "home" ? "sw-tab--active" : ""}`}
+                  onClick={() => setTab("home")}
+                >
+                  Wallet
+                </button>
+                <button
+                  type="button"
+                  className={`sw-tab ${tab === "xnfts" ? "sw-tab--active" : ""}`}
+                  onClick={() => setTab("xnfts")}
+                >
+                  <span>xNFTs</span>
+                  <span className="sw-tab-count tnum">{xnfts.length || 35}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`sw-tab ${tab === "rules" ? "sw-tab--active" : ""}`}
+                  onClick={() => setTab("rules")}
+                >
+                  Rules
+                </button>
+                <button
+                  type="button"
+                  className={`sw-tab ${tab === "send" ? "sw-tab--active" : ""}`}
+                  disabled={watchOnly}
+                  onClick={() => setTab("send")}
+                >
+                  Send
+                </button>
+              </nav>
+
+              {tab === "xnfts" && (
+                <XnftLauncherView
+                  entries={xnfts}
+                  loading={xnftsLoading}
+                  activeApp={activeXnft}
+                  autoSaveOn={matrix.modules.autoSave}
+                  onSelectApp={setActiveXnft}
+                  onBridgeRequest={(params) => void handleXnftBridgeRequest(params)}
+                />
+              )}
+
+              {tab === "home" && (
+                <>
+                  <LiveCountersStrip
+                    walletAddress={eoaAddress}
+                    apiBase={mode === "popup" ? "https://wallet.lping.fun" : ""}
+                  />
+                  <WalletHomeView
+                  eoaAddress={eoaAddress}
+                  swigState={swigState}
+                  activeMode={activeMode}
+                  watchOnly={watchOnly}
+                  portfolio={portfolio}
+                  modules={matrix.modules}
+                  swigEngineOn={matrix.engines.swig}
+                  swapLockBusy={swapLockBusy}
+                  swapLockStatus={swapLockStatus}
+                  onSelectMode={setActiveMode}
+                  onOpenSend={() => setTab("send")}
+                  onOpenRules={() => setTab("rules")}
+                  onRefresh={() => void refreshBalances(eoaAddress)}
+                  onQuickSwapLock={matrix.modules.swapLock ? () => void handleQuickSwapLock() : undefined}
+                />
+                <OuijaPanel
+                  walletAddress={eoaAddress}
+                  rpcUrl={effectiveRpc}
+                  tor={torHook.tor}
+                  onToggleTor={torHook.setEnabled}
+                  onToggleTor2web={torHook.setTor2webFallback}
+                />
+                </>
+              )}
+
+              {tab === "rules" && (
+                <>
+                  <RulesView
+                    engines={matrix.engines}
+                    rulePresetsEnabled={matrix.modules.rulePresets}
+                    swigState={swigState}
+                    squadsState={squadsState}
+                    watchOnly={watchOnly}
+                    busyPreset={busyPreset}
+                    error={rulesError}
+                    onCreateSwig={() => void handleCreateSwig()}
+                    onAddPreset={(preset) => void handleAddPreset(preset)}
+                    onRevokeRole={(roleId) => void handleRevokeRole(roleId)}
+                  />
+                  {matrix.engines.swig && (
+                    <ConnectedAppsCard
+                      apps={appScopes}
+                      swigDeployed={swigState.deployed}
+                      watchOnly={watchOnly}
+                      onGrantApp={(appId) => void handleGrantApp(appId)}
+                    />
+                  )}
+                </>
+              )}
+
+              {tab === "send" && (
+                <SendView
+                  solBalance={portfolio.solBalance}
+                  busy={sendBusy}
+                  error={sendError}
+                  onPreviewSend={handlePreviewSend}
+                  onCancel={() => setTab("home")}
+                />
+              )}
+            </>
+          )}
+        </div>
+
+        {showSideColumn && (
+          <aside className="sw-side-col" aria-label="Install and program proof">
+            <ExtensionCard />
+            <section className="sw-card" aria-label="Custody summary">
+              <div className="sw-card-head">
+                <h2 className="sw-card-title">Security</h2>
+                <span className="sw-badge sw-badge--accent">Verified</span>
+              </div>
+              <div className="sw-kv-list">
+                <div className="sw-kv">
+                  <span className="sw-kv-k">Program</span>
+                  <span className="sw-kv-v mono">{shortAddr(SWIG_PROGRAM_ID, 6, 4)}</span>
+                </div>
+                <div className="sw-kv">
+                  <span className="sw-kv-k">Encryption</span>
+                  <span className="sw-kv-v mono">AES-256-GCM</span>
+                </div>
+                <div className="sw-kv">
+                  <span className="sw-kv-k">KDF</span>
+                  <span className="sw-kv-v mono">PBKDF2 · 600k</span>
+                </div>
+                <div className="sw-kv">
+                  <span className="sw-kv-k">Wire formats</span>
+                  <span className="sw-kv-v mono">0x81 · 0x80 · Legacy</span>
+                </div>
+              </div>
+            </section>
+          </aside>
+        )}
+      </main>
+
+      {mode === "pwa" && (
+        <footer className="sw-footer">
+          <a href="https://lping.fun">lping.fun</a>
+          <a href="https://jup.lping.fun">jup.lping.fun</a>
+          <a href="https://holosol.xyz">holosol.xyz</a>
+          <a href="https://torosol.fun">torosol.fun</a>
+          <a href="/privacy">Privacy</a>
+          <a href="/llms.txt">llms.txt</a>
+          <a href="/openapi.json">openapi.json</a>
+        </footer>
+      )}
+    </div>
+  );
+}

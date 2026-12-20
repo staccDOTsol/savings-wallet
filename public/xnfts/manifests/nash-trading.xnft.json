@@ -1,0 +1,21 @@
+{
+  "kind": "app",
+  "tag": "defi",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "nash.trading",
+  "description": "Swap & launch discovery board sorted by",
+  "website": "https://nash.trading",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://nash.trading"
+    }
+  },
+  "icon": {
+    "md": "https://nash.trading/favicon.svg"
+  },
+  "programIds": [],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "Swap & launch discovery board sorted by real routed fees."
+}

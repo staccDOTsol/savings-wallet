@@ -1,0 +1,25 @@
+{
+  "kind": "app",
+  "tag": "defi",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "LPING Arena",
+  "description": "Dark-terminal swap & lock arena with",
+  "website": "https://arena.lping.fun",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://arena.lping.fun"
+    }
+  },
+  "icon": {
+    "md": "https://arena.lping.fun/favicon.svg"
+  },
+  "programIds": [
+    "ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ",
+    "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
+    "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"
+  ],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "Dark-terminal swap & lock arena with live leaderboard."
+}

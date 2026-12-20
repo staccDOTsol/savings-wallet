@@ -1,0 +1,21 @@
+{
+  "kind": "app",
+  "tag": "defi",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "stacc.trade",
+  "description": "Stacc trading proxy & hub (opens in tab",
+  "website": "https://stacc.trade",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://stacc.trade"
+    }
+  },
+  "icon": {
+    "md": "https://stacc.trade/favicon.svg"
+  },
+  "programIds": [],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "Stacc trading proxy & hub (opens in tab due to XFO: SAMEORIGIN)."
+}

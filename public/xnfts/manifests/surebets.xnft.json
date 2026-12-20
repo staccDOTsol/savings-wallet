@@ -1,0 +1,21 @@
+{
+  "kind": "app",
+  "tag": "defi",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "surebets.fun",
+  "description": "Spread scanner & locks board (read/x402",
+  "website": "https://surebets.fun",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://surebets.fun"
+    }
+  },
+  "icon": {
+    "md": "https://surebets.fun/favicon.svg"
+  },
+  "programIds": [],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "Spread scanner & locks board (read/x402 preset)."
+}

@@ -1,0 +1,20 @@
+{
+  "kind": "app",
+  "tag": "none",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "Twistle",
+  "description": "Twistle web utility.",
+  "website": "https://twistle.jarettrsdunn.workers.dev",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://twistle.jarettrsdunn.workers.dev"
+    }
+  },
+  "icon": {
+    "md": "https://twistle.jarettrsdunn.workers.dev/favicon.svg"
+  },
+  "programIds": [],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55"
+}

@@ -1,0 +1,23 @@
+{
+  "kind": "app",
+  "tag": "none",
+  "version": "1.0.0",
+  "storage": "https",
+  "name": "Holosol RPC",
+  "description": "x402 prepaid RPC credits scoped",
+  "website": "https://holosol.xyz",
+  "contact": "https://lping.fun",
+  "entrypoints": {
+    "default": {
+      "web": "https://holosol.xyz"
+    }
+  },
+  "icon": {
+    "md": "https://holosol.xyz/favicon.svg"
+  },
+  "programIds": [
+    "HKiSnPXaozmjKS3LavS4ic6w5JghC15gQKX7RYAwC24V"
+  ],
+  "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
+  "longDescription": "x402 prepaid RPC credits scoped strictly to Holosol Treasury."
+}
