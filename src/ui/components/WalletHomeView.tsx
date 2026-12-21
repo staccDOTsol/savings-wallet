@@ -51,7 +51,10 @@ export function WalletHomeView({
 }: WalletHomeViewProps) {
   const [copied, setCopied] = useState(false);
 
-  const activeAddress = activeMode === "swig" && swigState.pda ? swigState.pda : eoaAddress;
+  const activeAddress =
+    activeMode === "swig" && swigState.deployed && (swigState.walletAddress || swigState.pda)
+      ? swigState.walletAddress || swigState.pda
+      : eoaAddress;
 
   async function handleCopy() {
     try {

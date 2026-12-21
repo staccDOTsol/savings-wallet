@@ -300,7 +300,7 @@ export function App({ mode }: AppProps) {
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [tab, setTab] = useState<AppTab>("home");
-  const [activeMode, setActiveMode] = useState<ActiveAccountMode>("swig");
+  const [activeMode, setActiveMode] = useState<ActiveAccountMode>("eoa");
   const [modulesOpen, setModulesOpen] = useState(false);
 
   const [portfolio, setPortfolio] = useState<WalletPortfolio>(EMPTY_PORTFOLIO);
@@ -326,6 +326,7 @@ export function App({ mode }: AppProps) {
   const [activeXnft, setActiveXnft] = useState<XnftEntry | null>(null);
   const pendingXnftReplyRef = useRef<((ok: boolean, result?: unknown, error?: string) => void) | null>(null);
   const swigAutoDeployAttemptedRef = useRef<Set<string>>(new Set());
+  const autoModePickedRef = useRef<string | null>(null);
 
   const urlParams = useMemo(() => new URLSearchParams(window.location.search), []);
   const pendingApprovalParam = urlParams.get("approval");
@@ -588,9 +589,34 @@ export function App({ mode }: AppProps) {
   useEffect(() => {
     if (!unlocked || !eoaAddress) return;
     const balAddr =
-      activeMode === "swig" && swigState.deployed && swigState.pda ? swigState.pda : eoaAddress;
+      activeMode === "swig" && swigState.deployed && (swigState.walletAddress || swigState.pda)
+        ? swigState.walletAddress || swigState.pda
+        : eoaAddress;
     void refreshBalances(balAddr);
-  }, [unlocked, eoaAddress, activeMode, swigState.deployed, swigState.pda, refreshBalances]);
+  }, [unlocked, eoaAddress, activeMode, swigState.deployed, swigState.walletAddress, swigState.pda, refreshBalances]);
+
+  // Smart default signer (zero guesswork): pick Swig PDA automatically only when its wallet holds >= 0.005 SOL;
+  // otherwise keep EOA active so users immediately see & trade their funded assets on dApps like jup.ag.
+  useEffect(() => {
+    if (!unlocked || !eoaAddress || !swigState.deployed || !swigState.walletAddress) return;
+    if (autoModePickedRef.current === eoaAddress) return;
+    autoModePickedRef.current = eoaAddress;
+    let alive = true;
+    const conn = new Connection(effectiveRpc, "confirmed");
+    conn
+      .getBalance(new PublicKey(swigState.walletAddress), "confirmed")
+      .then((lamports) => {
+        if (alive && lamports >= 5_000_000) {
+          setActiveMode("swig");
+        } else if (alive) {
+          setActiveMode("eoa");
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [unlocked, eoaAddress, swigState.deployed, swigState.walletAddress, effectiveRpc]);
 
   useEffect(() => {
     if (!unlocked || !eoaAddress) return;
