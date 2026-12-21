@@ -448,7 +448,7 @@ export function App({ mode }: AppProps) {
         if (!alive) return;
         setVaultExists(exists);
       } finally {
-        if (alive) setBooted(true);
+        if (alive && !pendingApprovalParam) setBooted(true);
       }
     })();
 
@@ -494,12 +494,16 @@ export function App({ mode }: AppProps) {
       void sendPopupMsg<({ ok?: boolean; approval?: PendingApproval | null } & Partial<PendingApproval>)>({
         type: "swig:getApproval",
         id: pendingApprovalParam,
-      }).then((resp) => {
-        const found = resp?.approval ?? (resp?.id && resp?.kind ? (resp as PendingApproval) : null);
-        if (alive && found) {
-          void hydratePendingApproval(found);
-        }
-      });
+      })
+        .then(async (resp) => {
+          const found = resp?.approval ?? (resp?.id && resp?.kind ? (resp as PendingApproval) : null);
+          if (alive && found) {
+            await hydratePendingApproval(found);
+          }
+        })
+        .finally(() => {
+          if (alive) setBooted(true);
+        });
     }
 
     return () => {
