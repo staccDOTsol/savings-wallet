@@ -102,7 +102,8 @@ export type PopupMessage =
       swigWalletAddress?: string | null;
       roleId?: number;
     }
-  | { type: "swig:vaultUpdated" };
+  | { type: "swig:vaultUpdated" }
+  | { type: "swig:reloadVault" };
 
 export interface PopupBackgroundState {
   hasVault: boolean;

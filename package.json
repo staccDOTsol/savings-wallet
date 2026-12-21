@@ -1,6 +1,6 @@
 {
   "name": "swig-lping-wallet",
-  "version": "1.0.24",
+  "version": "1.0.25",
   "private": true,
   "type": "module",
   "description": "Swig Wallet (lping Edition) — non-custodial Solana smart wallet powered by Swig (swigypWH…), native SIMD-0385 TransactionV1 (0x81), MV3 extension, PWA, and agent CLI.",
@@ -16,6 +16,7 @@
     "validate:xnfts": "node scripts/validate-xnfts.mjs"
   },
   "dependencies": {
+    "@scure/bip39": "2.5.0",
     "@solana/web3.js": "^1.98.4",
     "@swig-wallet/classic": "3.0.0",
     "react": "^19.1.0",

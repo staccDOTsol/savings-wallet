@@ -26,6 +26,9 @@ interface WalletHomeViewProps {
   swigEngineOn: boolean;
   swapLockBusy?: boolean;
   swapLockStatus?: string | null;
+  accountLabel?: string;
+  accountCount?: number;
+  onOpenAccounts?: () => void;
   onSelectMode: (mode: ActiveAccountMode) => void;
   onOpenSend: () => void;
   onOpenRules: () => void;
@@ -43,6 +46,9 @@ export function WalletHomeView({
   swigEngineOn,
   swapLockBusy = false,
   swapLockStatus = null,
+  accountLabel,
+  accountCount = 1,
+  onOpenAccounts,
   onSelectMode,
   onOpenSend,
   onOpenRules,
@@ -96,6 +102,18 @@ export function WalletHomeView({
         )}
 
         <div style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+          {onOpenAccounts && (
+            <button
+              type="button"
+              className="sw-addr-pill"
+              onClick={onOpenAccounts}
+              title="Switch, create, or import wallets"
+              style={{ fontWeight: 600 }}
+            >
+              <span>{accountLabel || "Main"}</span>
+              <span className="tnum" style={{ opacity: 0.7 }}>{accountCount > 1 ? `·${accountCount}` : ""} ▾</span>
+            </button>
+          )}
           <button
             type="button"
             className="sw-addr-pill mono"

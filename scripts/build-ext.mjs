@@ -97,7 +97,7 @@ function makeBaseManifest() {
     manifest_version: 3,
     name: "Savings Wallet",
     short_name: "Savings",
-    version: "1.0.24",
+    version: "1.0.25",
     description:
       "Non-custodial Solana wallet with TransactionV1 (0x81), pre-sign sim, xNFT launcher, and AllDomains/SNS/Tor tools.",
     permissions: ["storage"],

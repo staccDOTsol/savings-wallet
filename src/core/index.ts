@@ -2,6 +2,7 @@ export * from "./codec.ts";
 export * from "./txv1.ts";
 export * from "./tx-engine.ts";
 export * from "./vault.ts";
+export * from "./mnemonic.ts";
 export * from "./passkey.ts";
 export * from "./config.ts";
 export * from "./squads.ts";

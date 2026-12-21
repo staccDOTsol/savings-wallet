@@ -1,4 +1,4 @@
-# Store Submission Pack — Swig Wallet (lping) v1.0.0
+# Store Submission Pack — Savings Wallet v1.0.25
 
 Both browser extension packages are **store-validated** from one shared `src/extension/` codebase:
 

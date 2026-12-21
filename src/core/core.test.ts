@@ -30,6 +30,11 @@ import {
 } from "./codec.ts";
 import { compileUnsignedTransactionV1, parseTransactionV1 } from "./txv1.ts";
 import {
+  deriveSolanaKeypairFromMnemonic,
+  generateSeedPhrase,
+  isValidSeedPhrase,
+} from "./mnemonic.ts";
+import {
   computeInKindRakeSplit,
   deriveAllDomainsPdas,
   normalizeTld,
@@ -55,6 +60,7 @@ import {
 import {
   EncryptedVault,
   VAULT_KDF_ITERATIONS,
+  VAULT_STORAGE_KEY,
   createMemoryStorage,
   decryptVaultEnvelope,
   encryptVaultPayload,
@@ -713,5 +719,56 @@ describe("xnft-reviews (permissionless Coral Review PDAs + Bayesian reputation +
     assert.throws(() => validateReviewInput(5, "javascript:alert(1)"), /https/);
     assert.throws(() => validateReviewInput(5, "http://insecure.example/x.json"), /https/);
     assert.throws(() => validateReviewInput(5, "https://example.com/" + "a".repeat(260)), /exceeds/);
+  });
+});
+
+describe("mnemonic (BIP-39 + SLIP-0010 m/44'/501'/i'/0' + multi-account vault)", () => {
+  const TEST_MNEMONIC =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+  it("matches canonical Solana BIP-39 / SLIP-0010 test vectors for indices 0 and 1", async () => {
+    assert.equal(isValidSeedPhrase(TEST_MNEMONIC), true);
+    assert.equal(isValidSeedPhrase("abandon abandon abandon wrong"), false);
+    const d0 = await deriveSolanaKeypairFromMnemonic(`  ${TEST_MNEMONIC.toUpperCase()}  `, 0);
+    const d1 = await deriveSolanaKeypairFromMnemonic(TEST_MNEMONIC, 1);
+    assert.equal(d0.path, "m/44'/501'/0'/0'");
+    assert.equal(d0.keypair.publicKey.toBase58(), "HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk");
+    assert.equal(d1.path, "m/44'/501'/1'/0'");
+    assert.equal(d1.keypair.publicKey.toBase58(), "Hh8QwFUA6MtVu1qAoq12ucvFHNwCcVTV7hpWjeY1Hztb");
+    const withPass = await deriveSolanaKeypairFromMnemonic(TEST_MNEMONIC, 0, "trezor");
+    assert.notEqual(withPass.keypair.publicKey.toBase58(), d0.keypair.publicKey.toBase58());
+    const fresh = generateSeedPhrase(128);
+    assert.equal(fresh.split(" ").length, 12);
+    assert.equal(isValidSeedPhrase(fresh), true);
+  });
+
+  it("encrypts mnemonic inside vault, derives next HD account, strips secrets from public summary, and wipes on lock", async () => {
+    const store = createMemoryStorage();
+    const v = new EncryptedVault({ storage: store, iterations: 10_000 });
+    await v.createWithMnemonic("testpass123", TEST_MNEMONIC, "Seed Main", 0);
+    const envRaw = await store.getItem(VAULT_STORAGE_KEY);
+    assert.ok(envRaw && !envRaw.includes("abandon"), "mnemonic must never be stored in plaintext");
+
+    const pub0 = v.listPublicAccounts();
+    assert.equal(pub0.length, 1);
+    assert.equal(pub0[0].hasMnemonic, true);
+    assert.equal("mnemonic" in pub0[0], false);
+    assert.equal("secretKeyB58" in pub0[0], false);
+
+    const a1 = await v.deriveNextAccount("Seed #2");
+    assert.equal(a1.pubkey, "Hh8QwFUA6MtVu1qAoq12ucvFHNwCcVTV7hpWjeY1Hztb");
+    assert.equal(v.listPublicAccounts().length, 2);
+
+    const extra = await v.addKeypair(undefined, "Random Key");
+    assert.equal(v.listPublicAccounts().length, 3);
+    await v.removeAccount(extra.id);
+    assert.equal(v.listPublicAccounts().length, 2);
+
+    const sec = v.exportAccountSecret(a1.id);
+    assert.equal(sec.mnemonic, TEST_MNEMONIC);
+    assert.equal(sec.derivationPath, "m/44'/501'/1'/0'");
+
+    v.lock();
+    assert.throws(() => v.listPublicAccounts(), /locked/);
   });
 });

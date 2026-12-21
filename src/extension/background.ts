@@ -561,13 +561,21 @@ async function maybeWrapWithSwigSignV2(
     if (alreadySwig || !targetsSwigWallet) {
       return { wireBytes: rawWire, wrappedInSwig: false, extraSigners: [] };
     }
-    const preSignedOther = p.signatures.some(
-      (sig, idx) =>
-        p.signerPubkeys[idx] !== sm.swigWalletAddress && sig.some((b) => b !== 0),
+    const externalSigners = p.signerPubkeys.filter(
+      (pk) => pk !== sm.swigWalletAddress && pk !== payerPubkey,
     );
-    if (preSignedOther) {
-      throw new Error(
-        "Jupiter Ultra / co-signed tx (2+ signers) cannot be wrapped in Swig signV2. Tap EOA pill or disable Ultra gasless on jup.ag.",
+    if (externalSigners.length > 0) {
+      const hasPreSigned = p.signatures.some(
+        (sig, idx) =>
+          p.signerPubkeys[idx] !== sm.swigWalletAddress &&
+          p.signerPubkeys[idx] !== payerPubkey &&
+          sig.some((b) => b !== 0),
+      );
+      const shortExt = `${externalSigners[0].slice(0, 4)}…${externalSigners[0].slice(-4)}`;
+      throw new RetryableApprovalError(
+        hasPreSigned
+          ? `Co-signed tx (${p.numRequiredSignatures} signers, incl. ${shortExt}) can't wrap in Swig signV2 — switch to EOA pill.`
+          : `Tx requires external signer ${shortExt} (${p.numRequiredSignatures} signers) — can't wrap in Swig signV2. Switch to EOA pill or reuse an existing position.`,
       );
     }
     const isV1Writable = (idx: number) =>
@@ -583,7 +591,8 @@ async function maybeWrapWithSwigSignV2(
             const addr = p.staticAddresses[idx];
             return {
               pubkey: new PublicKey(addr),
-              isSigner: idx < p.numRequiredSignatures && addr === sm.swigWalletAddress,
+              // Forward real signer flags; @swig-wallet/lib compactInstructions clears swig & swigSystemAddress.
+              isSigner: idx < p.numRequiredSignatures,
               isWritable: isV1Writable(idx),
             };
           }),
@@ -600,17 +609,27 @@ async function maybeWrapWithSwigSignV2(
     if (alreadySwig || !targetsSwigWallet) {
       return { wireBytes: rawWire, wrappedInSwig: false, extraSigners: [] };
     }
-    const preSignedOther = vtx.signatures.some(
-      (sig, idx) => keys[idx] !== sm.swigWalletAddress && sig.some((b) => b !== 0),
+    const requiredSigners = keys.slice(0, msg.header.numRequiredSignatures);
+    const externalSigners = requiredSigners.filter(
+      (pk) => pk !== sm.swigWalletAddress && pk !== payerPubkey,
     );
-    if (preSignedOther) {
-      throw new Error(
-        "Co-signed dApp tx (2+ signers) cannot be wrapped in Swig signV2. Switch to EOA pill to sign as-is.",
+    if (externalSigners.length > 0) {
+      const hasPreSigned = vtx.signatures.some(
+        (sig, idx) =>
+          keys[idx] !== sm.swigWalletAddress &&
+          keys[idx] !== payerPubkey &&
+          sig.some((b) => b !== 0),
+      );
+      const shortExt = `${externalSigners[0].slice(0, 4)}…${externalSigners[0].slice(-4)}`;
+      throw new RetryableApprovalError(
+        hasPreSigned
+          ? `Co-signed tx (${msg.header.numRequiredSignatures} signers, incl. ${shortExt}) can't wrap in Swig signV2 — switch to EOA pill.`
+          : `Tx requires external signer ${shortExt} (${msg.header.numRequiredSignatures} signers) — can't wrap in Swig signV2. Switch to EOA pill or reuse an existing position.`,
       );
     }
     const lookups = "addressTableLookups" in msg ? msg.addressTableLookups : [];
     if (lookups.length > 0) {
-      throw new Error(
+      throw new RetryableApprovalError(
         "ALT-compressed dApp tx cannot yet wrap in Swig signV2 — switch to EOA pill for this route.",
       );
     }
@@ -622,7 +641,7 @@ async function maybeWrapWithSwigSignV2(
           programId: new PublicKey(pid),
           keys: ix.accountKeyIndexes.map((idx) => ({
             pubkey: new PublicKey(keys[idx]),
-            isSigner: idx < msg.header.numRequiredSignatures && keys[idx] === sm.swigWalletAddress,
+            isSigner: idx < msg.header.numRequiredSignatures,
             isWritable: msg.isAccountWritable(idx),
           })),
           data: Buffer.from(ix.data),
@@ -1197,6 +1216,11 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
       // Vault modified by popup UI — clear stale memory if locked
       if (vault.isUnlocked) vault.lock();
       return getBackgroundState();
+    case "swig:reloadVault": {
+      if (vault.isUnlocked) vault.lock();
+      await ensureSessionRestored();
+      return getBackgroundState();
+    }
     case "swig:setAutoLock": {
       const cfg = await loadWalletConfig(vaultStorage);
       cfg.autoLockMinutes = Math.max(1, Math.min(120, Math.floor(msg.minutes)));

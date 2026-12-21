@@ -13,7 +13,7 @@ import {
   SWIG_PROGRAM_ID,
   shortAddr,
 } from "./constants.ts";
-import { EncryptedVault, createDefaultStorage } from "../core/vault.ts";
+import { EncryptedVault, createDefaultStorage, type PublicAccountSummary } from "../core/vault.ts";
 import {
   EST_CREATE_SWIG_RENT_LAMPORTS,
   buildActionsFromPreset,
@@ -49,6 +49,7 @@ import { useTorConfig } from "./hooks/useTorConfig.ts";
 import { fetchWalletPortfolio } from "./rpc/portfolio.ts";
 import { TopBar } from "./components/TopBar.tsx";
 import { OnboardingView } from "./components/OnboardingView.tsx";
+import { AccountSwitcher } from "./components/AccountSwitcher.tsx";
 import { WalletHomeView } from "./components/WalletHomeView.tsx";
 import { RulesView } from "./components/RulesView.tsx";
 import { SendView, type PinnedContact } from "./components/SendView.tsx";
@@ -305,6 +306,9 @@ export function App({ mode }: AppProps) {
   const [tab, setTab] = useState<AppTab>("home");
   const [activeMode, setActiveMode] = useState<ActiveAccountMode>("eoa");
   const [modulesOpen, setModulesOpen] = useState(false);
+  const [accountsOpen, setAccountsOpen] = useState(false);
+  const [vaultAccounts, setVaultAccounts] = useState<PublicAccountSummary[]>([]);
+  const [activeAccountId, setActiveAccountId] = useState("");
 
   const [portfolio, setPortfolio] = useState<WalletPortfolio>(EMPTY_PORTFOLIO);
   const [swigState, setSwigState] = useState<SwigAccountState>(EMPTY_SWIG);
@@ -720,14 +724,28 @@ export function App({ mode }: AppProps) {
     }
   }, [unlocked, watchOnly, eoaAddress, matrix.engines.swig, swigState.loading, swigState.deployed, portfolio.solBalance, ensureSwigDeployed]);
 
+  const syncVaultAccounts = useCallback(() => {
+    try {
+      const list = vaultRef.current!.listPublicAccounts();
+      const actId = vaultRef.current!.getActiveAccountId();
+      const acct = vaultRef.current!.getActiveAccount();
+      setVaultAccounts(list);
+      setActiveAccountId(actId);
+      setEoaAddress(acct.pubkey);
+      setWatchOnly(acct.kind === "watch");
+      autoModePickedRef.current = null;
+      return acct;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const handleUnlock = async (password: string) => {
     setAuthBusy(true);
     setAuthError(null);
     try {
       await vaultRef.current!.unlock(password);
-      const acct = vaultRef.current!.getActiveAccount();
-      setEoaAddress(acct.pubkey);
-      setWatchOnly(acct.kind === "watch");
+      const acct = syncVaultAccounts() ?? vaultRef.current!.getActiveAccount();
       setUnlocked(true);
       setStatusBanner(null);
       if (mode === "popup") void sendPopupMsg({ type: "swig:unlock", password });
@@ -741,14 +759,16 @@ export function App({ mode }: AppProps) {
     }
   };
 
-  const handleCreateVault = async (password: string) => {
+  const handleCreateVault = async (password: string, mnemonic?: string) => {
     setAuthBusy(true);
     setAuthError(null);
     try {
-      await vaultRef.current!.createWithNewKeypair(password, "Main Key");
-      const acct = vaultRef.current!.getActiveAccount();
-      setEoaAddress(acct.pubkey);
-      setWatchOnly(false);
+      if (mnemonic) {
+        await vaultRef.current!.createWithMnemonic(password, mnemonic, "Main Wallet", 0);
+      } else {
+        await vaultRef.current!.createWithNewKeypair(password, "Main Wallet");
+      }
+      const acct = syncVaultAccounts() ?? vaultRef.current!.getActiveAccount();
       setVaultExists(true);
       setUnlocked(true);
       setStatusBanner({ kind: "accent", text: `Vault created: ${shortAddr(acct.pubkey, 6, 4)}` });
@@ -764,14 +784,44 @@ export function App({ mode }: AppProps) {
     }
   };
 
+  const handleImportSeedPhrase = async (
+    phrase: string,
+    password: string,
+    accountIndex: number,
+    passphrase = "",
+  ) => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await vaultRef.current!.createWithMnemonic(
+        password,
+        phrase,
+        accountIndex === 0 ? "Main Wallet" : `Wallet ${accountIndex + 1}`,
+        accountIndex,
+        passphrase,
+      );
+      const acct = syncVaultAccounts() ?? vaultRef.current!.getActiveAccount();
+      setVaultExists(true);
+      setUnlocked(true);
+      setStatusBanner({ kind: "accent", text: `Seed imported: ${shortAddr(acct.pubkey, 6, 4)}` });
+      if (mode === "popup") {
+        void sendPopupMsg({ type: "swig:vaultUpdated" });
+        void sendPopupMsg({ type: "swig:unlock", password });
+      }
+      void ensureSwigDeployed(acct.pubkey, vaultRef.current!.getActiveKeypair());
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Invalid seed phrase");
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
   const handleImportSecretKey = async (secretInput: string, password: string) => {
     setAuthBusy(true);
     setAuthError(null);
     try {
       await vaultRef.current!.createWithSecretKey(password, secretInput, "Imported Key");
-      const acct = vaultRef.current!.getActiveAccount();
-      setEoaAddress(acct.pubkey);
-      setWatchOnly(false);
+      const acct = syncVaultAccounts() ?? vaultRef.current!.getActiveAccount();
       setVaultExists(true);
       setUnlocked(true);
       setStatusBanner({ kind: "accent", text: `Imported: ${shortAddr(acct.pubkey, 6, 4)}` });
@@ -785,6 +835,70 @@ export function App({ mode }: AppProps) {
     } finally {
       setAuthBusy(false);
     }
+  };
+
+  const notifyBgVaultChanged = () => {
+    if (mode === "popup") void sendPopupMsg({ type: "swig:reloadVault" });
+  };
+
+  const handleSelectAccount = async (accountId: string) => {
+    await vaultRef.current!.setActiveAccount(accountId);
+    const acct = syncVaultAccounts();
+    notifyBgVaultChanged();
+    if (acct) {
+      setStatusBanner({ kind: "accent", text: `Switched: ${acct.label} (${shortAddr(acct.pubkey, 4, 4)})` });
+      if (acct.kind !== "watch") {
+        void ensureSwigDeployed(acct.pubkey, vaultRef.current!.getActiveKeypair());
+      }
+    }
+  };
+
+  const handleCreateNextAccount = async () => {
+    const acct = await vaultRef.current!.deriveNextAccount();
+    syncVaultAccounts();
+    notifyBgVaultChanged();
+    setStatusBanner({ kind: "accent", text: `Created: ${acct.label} (${shortAddr(acct.pubkey, 4, 4)})` });
+    void ensureSwigDeployed(acct.pubkey, vaultRef.current!.getActiveKeypair());
+  };
+
+  const handleAddSeedAccount = async (phrase: string, accountIndex: number, passphrase = "", label?: string) => {
+    const acct = await vaultRef.current!.addFromMnemonic(phrase, label, accountIndex, passphrase);
+    syncVaultAccounts();
+    notifyBgVaultChanged();
+    setStatusBanner({ kind: "accent", text: `Added seed: ${acct.label} (${shortAddr(acct.pubkey, 4, 4)})` });
+    void ensureSwigDeployed(acct.pubkey, vaultRef.current!.getActiveKeypair());
+  };
+
+  const handleAddKeyAccount = async (secretKey: string, label?: string) => {
+    const acct = await vaultRef.current!.addKeypair(secretKey, label);
+    syncVaultAccounts();
+    notifyBgVaultChanged();
+    setStatusBanner({ kind: "accent", text: `Imported key: ${acct.label} (${shortAddr(acct.pubkey, 4, 4)})` });
+    void ensureSwigDeployed(acct.pubkey, vaultRef.current!.getActiveKeypair());
+  };
+
+  const handleAddWatchAccount = async (pubkey: string, label?: string) => {
+    const acct = await vaultRef.current!.addWatchOnly(pubkey, label);
+    syncVaultAccounts();
+    notifyBgVaultChanged();
+    setStatusBanner({ kind: "accent", text: `Watching: ${acct.label} (${shortAddr(acct.pubkey, 4, 4)})` });
+  };
+
+  const handleRemoveAccount = async (accountId: string) => {
+    await vaultRef.current!.removeAccount(accountId);
+    syncVaultAccounts();
+    notifyBgVaultChanged();
+  };
+
+  const handleExportVaultBackup = async () => {
+    const json = await vaultRef.current!.exportBackup();
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `savings-wallet-backup-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const handleImportWatchOnly = async (pubkey: string) => {
@@ -806,6 +920,9 @@ export function App({ mode }: AppProps) {
   const handleLock = () => {
     vaultRef.current!.lock();
     setUnlocked(false);
+    setAccountsOpen(false);
+    setVaultAccounts([]);
+    setActiveAccountId("");
     setApproval(null);
     setStatusBanner(null);
     setTab("home");
@@ -1473,6 +1590,11 @@ export function App({ mode }: AppProps) {
               }}
               onReject={handleReject}
               onDone={() => window.close()}
+              onSwitchToEoa={() => {
+                setExtSignerMode("eoa");
+                setApprovalError(null);
+                void sendPopupMsg({ type: "swig:setSignerMode", mode: "eoa" });
+              }}
             />
           ) : !unlocked && tab !== "xnfts" ? (
             <>
@@ -1492,6 +1614,7 @@ export function App({ mode }: AppProps) {
                 error={authError}
                 onUnlock={handleUnlock}
                 onCreateVault={handleCreateVault}
+                onImportSeedPhrase={handleImportSeedPhrase}
                 onImportSecretKey={handleImportSecretKey}
                 onImportWatchOnly={handleImportWatchOnly}
                 onResetVault={vaultExists ? () => void handleResetVault() : undefined}
@@ -1601,12 +1724,37 @@ export function App({ mode }: AppProps) {
                   swigEngineOn={matrix.engines.swig}
                   swapLockBusy={swapLockBusy}
                   swapLockStatus={swapLockStatus}
+                  accountLabel={vaultAccounts.find((a) => a.id === activeAccountId)?.label}
+                  accountCount={vaultAccounts.length || 1}
+                  onOpenAccounts={vaultAccounts.length > 0 ? () => setAccountsOpen((v) => !v) : undefined}
                   onSelectMode={setActiveMode}
                   onOpenSend={() => setTab("send")}
                   onOpenRules={() => setTab("rules")}
                   onRefresh={() => void refreshBalances(eoaAddress)}
                   onQuickSwapLock={matrix.modules.swapLock ? () => void handleQuickSwapLock() : undefined}
                 />
+                {accountsOpen && vaultAccounts.length > 0 && (
+                  <AccountSwitcher
+                    accounts={vaultAccounts}
+                    activeAccountId={activeAccountId}
+                    hasHdSeed={vaultAccounts.some((a) => a.hasMnemonic)}
+                    onSelect={handleSelectAccount}
+                    onCreateNext={handleCreateNextAccount}
+                    onAddSeed={handleAddSeedAccount}
+                    onAddKey={handleAddKeyAccount}
+                    onAddWatch={handleAddWatchAccount}
+                    onRemove={handleRemoveAccount}
+                    onRevealSecret={(id) => {
+                      try {
+                        return vaultRef.current!.exportAccountSecret(id);
+                      } catch {
+                        return null;
+                      }
+                    }}
+                    onExportBackup={handleExportVaultBackup}
+                    onClose={() => setAccountsOpen(false)}
+                  />
+                )}
                 <OuijaPanel
                   walletAddress={eoaAddress}
                   rpcUrl={effectiveRpc}

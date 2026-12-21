@@ -46,6 +46,7 @@ interface ApprovalViewProps {
   onApprove: (opts?: ApprovalApproveOpts) => void;
   onReject: () => void;
   onDone?: () => void;
+  onSwitchToEoa?: () => void;
 }
 
 function fmtBpsPct(bps: number): string {
@@ -109,6 +110,7 @@ export function ApprovalView({
   onApprove,
   onReject,
   onDone,
+  onSwitchToEoa,
 }: ApprovalViewProps) {
   const [localOn, setLocalOn] = useState(autoSaveEnabled);
   const [inBps, setInBps] = useState(request.autoSave?.inBps ?? 45);
@@ -761,7 +763,21 @@ export function ApprovalView({
         </div>
       )}
 
-      {error && <div className="sw-alert sw-alert--danger">{error}</div>}
+      {error && (
+        <div className="sw-alert sw-alert--danger" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <span>{error}</span>
+          {onSwitchToEoa && directBroadcastSwig && /swig|eoa pill|external signer|co-signed|privilegeescalation/i.test(error) && (
+            <button
+              type="button"
+              className="sw-btn sw-btn--sm sw-btn--full"
+              disabled={busy}
+              onClick={onSwitchToEoa}
+            >
+              Switch to EOA Signer
+            </button>
+          )}
+        </div>
+      )}
 
       {!originAutoApproved && request.kind !== "signMessage" && (
         <label

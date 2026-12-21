@@ -3,6 +3,7 @@
 // Never persists raw secret keys in plaintext. Works in Browser, MV3 Extension, and Node 20+.
 
 import { decodeBase58, decodeBase64, encodeBase58, encodeBase64, isValidPubkey } from "./codec.ts";
+import { deriveSolanaKeypairFromMnemonic, generateSeedPhrase } from "./mnemonic.ts";
 import { Keypair } from "@solana/web3.js";
 
 export const VAULT_STORAGE_KEY = "swig_lping_vault_v1";
@@ -23,6 +24,10 @@ export interface VaultAccount {
   pubkey: string;
   /** base58 64-byte secretKey (only present in memory while unlocked or inside AES-256-GCM ciphertext) */
   secretKeyB58?: string;
+  /** Optional BIP-39 phrase stored ONLY inside AES-256-GCM ciphertext (stripped from PublicAccountSummary & wiped on lock) */
+  mnemonic?: string;
+  /** Optional HD derivation path (e.g. m/44'/501'/0'/0') */
+  derivationPath?: string;
   swigAddress?: string;
   createdAt: number;
 }
@@ -64,6 +69,8 @@ export interface PublicAccountSummary {
   label: string;
   kind: "keypair" | "watch";
   pubkey: string;
+  derivationPath?: string;
+  hasMnemonic?: boolean;
   swigAddress?: string;
   createdAt: number;
 }
@@ -180,7 +187,10 @@ export function generateAccountId(): string {
 }
 
 export function toPublicAccounts(payload: VaultPayload): PublicAccountSummary[] {
-  return payload.accounts.map(({ secretKeyB58: _secret, ...pub }) => pub);
+  return payload.accounts.map(({ secretKeyB58: _secret, mnemonic, ...pub }) => ({
+    ...pub,
+    ...(mnemonic ? { hasMnemonic: true } : {}),
+  }));
 }
 
 export async function encryptVaultPayload(
@@ -282,13 +292,31 @@ export class EncryptedVault {
   }
 
   async createWithNewKeypair(password: string, label = "Main Key"): Promise<VaultPayload> {
-    const kp = Keypair.generate();
+    const phrase = generateSeedPhrase(128);
+    return this.createWithMnemonic(password, phrase, label, 0);
+  }
+
+  async createWithMnemonic(
+    password: string,
+    mnemonicInput: string,
+    label = "Main Wallet",
+    accountIndex = 0,
+    passphrase = "",
+  ): Promise<VaultPayload> {
+    const { keypair, path, normalizedPhrase } = await deriveSolanaKeypairFromMnemonic(
+      mnemonicInput,
+      accountIndex,
+      passphrase,
+    );
     const account: VaultAccount = {
       id: generateAccountId(),
       label,
       kind: "keypair",
-      pubkey: kp.publicKey.toBase58(),
-      secretKeyB58: encodeBase58(kp.secretKey),
+      pubkey: keypair.publicKey.toBase58(),
+      secretKeyB58: encodeBase58(keypair.secretKey),
+      // Do not persist optional BIP-39 passphrase; store phrase only when no passphrase needed for re-derive.
+      ...(passphrase ? {} : { mnemonic: normalizedPhrase }),
+      derivationPath: path,
       createdAt: Date.now(),
     };
     return this.initializeWithAccount(password, account);
@@ -348,6 +376,7 @@ export class EncryptedVault {
     if (this.unlockedPayload) {
       for (const a of this.unlockedPayload.accounts) {
         a.secretKeyB58 = undefined;
+        a.mnemonic = undefined;
       }
     }
     this.unlockedPayload = null;
@@ -377,11 +406,19 @@ export class EncryptedVault {
   async addKeypair(secretInput?: string, label?: string): Promise<VaultAccount> {
     const p = this.requireMutableSession();
     const kp = secretInput ? parseSecretKeyInput(secretInput) : Keypair.generate();
+    const pubkey = kp.publicKey.toBase58();
+    const dup = p.accounts.find((a) => a.pubkey === pubkey && a.kind === "keypair");
+    if (dup) {
+      p.activeAccountId = dup.id;
+      p.updatedAt = Date.now();
+      await this.savePayload(p, this.sessionPassword!);
+      return dup;
+    }
     const account: VaultAccount = {
       id: generateAccountId(),
-      label: label ?? (secretInput ? "Imported Key" : `Key ${p.accounts.length + 1}`),
+      label: label ?? (secretInput ? `Imported ${p.accounts.length + 1}` : `Key ${p.accounts.length + 1}`),
       kind: "keypair",
-      pubkey: kp.publicKey.toBase58(),
+      pubkey,
       secretKeyB58: encodeBase58(kp.secretKey),
       createdAt: Date.now(),
     };
@@ -390,6 +427,129 @@ export class EncryptedVault {
     p.updatedAt = Date.now();
     await this.savePayload(p, this.sessionPassword!);
     return account;
+  }
+
+  async addFromMnemonic(
+    mnemonicInput: string,
+    label?: string,
+    accountIndex = 0,
+    passphrase = "",
+  ): Promise<VaultAccount> {
+    const p = this.requireMutableSession();
+    const { keypair, path, normalizedPhrase } = await deriveSolanaKeypairFromMnemonic(
+      mnemonicInput,
+      accountIndex,
+      passphrase,
+    );
+    const pubkey = keypair.publicKey.toBase58();
+    const dup = p.accounts.find((a) => a.pubkey === pubkey && a.kind === "keypair");
+    if (dup) {
+      p.activeAccountId = dup.id;
+      p.updatedAt = Date.now();
+      await this.savePayload(p, this.sessionPassword!);
+      return dup;
+    }
+    const account: VaultAccount = {
+      id: generateAccountId(),
+      label: label ?? `Wallet ${accountIndex + 1}`,
+      kind: "keypair",
+      pubkey,
+      secretKeyB58: encodeBase58(keypair.secretKey),
+      ...(passphrase ? {} : { mnemonic: normalizedPhrase }),
+      derivationPath: path,
+      createdAt: Date.now(),
+    };
+    p.accounts.push(account);
+    p.activeAccountId = account.id;
+    p.updatedAt = Date.now();
+    await this.savePayload(p, this.sessionPassword!);
+    return account;
+  }
+
+  async deriveNextAccount(label?: string): Promise<VaultAccount> {
+    const p = this.requireMutableSession();
+    const active = this.getActiveAccount();
+    const baseMnemonic = active.mnemonic ?? p.accounts.find((a) => a.mnemonic)?.mnemonic;
+    if (!baseMnemonic) {
+      return this.addKeypair(undefined, label ?? `Account ${p.accounts.length + 1}`);
+    }
+    const existingPubkeys = new Set(p.accounts.map((a) => a.pubkey));
+    let nextIdx = 0;
+    while (nextIdx < 100) {
+      const { keypair, path } = await deriveSolanaKeypairFromMnemonic(baseMnemonic, nextIdx);
+      const pk = keypair.publicKey.toBase58();
+      if (!existingPubkeys.has(pk)) {
+        const account: VaultAccount = {
+          id: generateAccountId(),
+          label: label ?? `Wallet ${nextIdx + 1}`,
+          kind: "keypair",
+          pubkey: pk,
+          secretKeyB58: encodeBase58(keypair.secretKey),
+          mnemonic: baseMnemonic,
+          derivationPath: path,
+          createdAt: Date.now(),
+        };
+        p.accounts.push(account);
+        p.activeAccountId = account.id;
+        p.updatedAt = Date.now();
+        await this.savePayload(p, this.sessionPassword!);
+        return account;
+      }
+      nextIdx++;
+    }
+    return this.addKeypair(undefined, label ?? `Account ${p.accounts.length + 1}`);
+  }
+
+  listPublicAccounts(): PublicAccountSummary[] {
+    return toPublicAccounts(this.getUnlockedPayload());
+  }
+
+  getActiveAccountId(): string {
+    return this.getUnlockedPayload().activeAccountId;
+  }
+
+  async renameAccount(accountId: string, label: string): Promise<void> {
+    const p = this.requireMutableSession();
+    const target = p.accounts.find((a) => a.id === accountId);
+    if (!target) throw new Error("Account not found in vault");
+    const clean = label.trim().slice(0, 32);
+    if (!clean) throw new Error("Label cannot be empty");
+    target.label = clean;
+    p.updatedAt = Date.now();
+    await this.savePayload(p, this.sessionPassword!);
+  }
+
+  async removeAccount(accountId: string): Promise<VaultPayload> {
+    const p = this.requireMutableSession();
+    if (p.accounts.length <= 1) {
+      throw new Error("Cannot remove the last account in vault");
+    }
+    const idx = p.accounts.findIndex((a) => a.id === accountId);
+    if (idx < 0) throw new Error("Account not found in vault");
+    p.accounts.splice(idx, 1);
+    if (p.activeAccountId === accountId) {
+      p.activeAccountId = p.accounts[0].id;
+    }
+    p.updatedAt = Date.now();
+    await this.savePayload(p, this.sessionPassword!);
+    return p;
+  }
+
+  exportAccountSecret(accountId: string): {
+    pubkey: string;
+    secretKeyB58?: string;
+    mnemonic?: string;
+    derivationPath?: string;
+  } {
+    const p = this.requireMutableSession();
+    const target = p.accounts.find((a) => a.id === accountId);
+    if (!target) throw new Error("Account not found in vault");
+    return {
+      pubkey: target.pubkey,
+      secretKeyB58: target.secretKeyB58,
+      mnemonic: target.mnemonic,
+      derivationPath: target.derivationPath,
+    };
   }
 
   async addWatchOnly(pubkey: string, label = "Watch Account"): Promise<VaultAccount> {
