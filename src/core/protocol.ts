@@ -150,6 +150,8 @@ export interface TokenIntelResponse {
   ok: boolean;
   query: string;
   kind: "mint" | "symbol";
+  accountKind?: "mint" | "wallet" | "program";
+  solBalance?: number | null;
   items: TokenIntelItem[];
   error?: string;
 }

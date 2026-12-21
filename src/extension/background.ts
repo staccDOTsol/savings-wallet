@@ -234,13 +234,135 @@ async function fetchTokenIntel(mint?: string, symbol?: string): Promise<TokenInt
       };
     });
 
-    const out: TokenIntelResponse = {
-      ok: items.length > 0,
-      query: isMint ? cleanMint : cleanSym,
-      kind: isMint ? "mint" : "symbol",
-      items,
-      ...(items.length === 0 ? { error: "No live Solana liquidity found" } : {}),
-    };
+    let out: TokenIntelResponse;
+    if (items.length === 0 && isMint) {
+      // Check on-chain whether this base58 pubkey is actually a SPL/T22 mint vs wallet vs program!
+      const cfg = await loadWalletConfig(vaultStorage);
+      let accOwner: string | null = null;
+      let accLamports = 0;
+      let accExec = false;
+      try {
+        const rpcRes = (await fetch(cfg.rpcUrl, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "getAccountInfo",
+            params: [cleanMint, { encoding: "base64", dataSlice: { offset: 0, length: 0 } }],
+          }),
+          signal: AbortSignal.timeout(4_000),
+        }).then((r) => r.json())) as { result?: { value?: { owner?: string; lamports?: number; executable?: boolean } | null } };
+        const val = rpcRes?.result?.value;
+        if (val) {
+          accOwner = val.owner ?? null;
+          accLamports = Number(val.lamports ?? 0);
+          accExec = Boolean(val.executable);
+        }
+      } catch {
+        // leave accOwner null
+      }
+
+      const isTokenMint =
+        accOwner === "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" ||
+        accOwner === "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+
+      if (isTokenMint) {
+        // Fallback to Jupiter v2 token search (catches LSTs like toroSOL & T22 mints DexScreener skips!)
+        try {
+          const jRes = await fetch(`https://lite-api.jup.ag/tokens/v2/search?query=${encodeURIComponent(cleanMint)}`, {
+            headers: { accept: "application/json" },
+            signal: AbortSignal.timeout(4_500),
+          });
+          if (jRes.ok) {
+            const rows = (await jRes.json()) as Array<{
+              id?: string;
+              symbol?: string;
+              name?: string;
+              icon?: string;
+              usdPrice?: number;
+              mcap?: number;
+              fdv?: number;
+              liquidity?: number;
+              stats1h?: { priceChange?: number };
+              stats6h?: { priceChange?: number };
+              stats24h?: { priceChange?: number };
+            }>;
+            const hit = Array.isArray(rows) ? rows.find((r) => r?.id === cleanMint) : undefined;
+            if (hit) {
+              const pNum = typeof hit.usdPrice === "number" && Number.isFinite(hit.usdPrice) ? hit.usdPrice : null;
+              const deltaPts = synthDeltaPoints(pNum, {
+                h24: hit.stats24h?.priceChange,
+                h6: hit.stats6h?.priceChange,
+                h1: hit.stats1h?.priceChange,
+              });
+              items.push({
+                mint: cleanMint,
+                symbol: (hit.symbol ?? "SPL").slice(0, 14),
+                name: (hit.name ?? "Solana Token").slice(0, 32),
+                logoUrl: safeHttps(hit.icon),
+                priceUsd: pNum,
+                change5m: null,
+                change1h: typeof hit.stats1h?.priceChange === "number" ? hit.stats1h.priceChange : null,
+                change6h: typeof hit.stats6h?.priceChange === "number" ? hit.stats6h.priceChange : null,
+                change24h: typeof hit.stats24h?.priceChange === "number" ? hit.stats24h.priceChange : null,
+                liquidityUsd: typeof hit.liquidity === "number" ? hit.liquidity : null,
+                volume24h: null,
+                marketCap: typeof hit.mcap === "number" ? hit.mcap : typeof hit.fdv === "number" ? hit.fdv : null,
+                fdv: typeof hit.fdv === "number" ? hit.fdv : null,
+                buys24h: null,
+                sells24h: null,
+                pairCreatedAt: null,
+                dexId: accOwner === "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb" ? "Token-2022 · JUP" : "SPL · JUP",
+                pairAddress: null,
+                dexScreenerUrl: null,
+                tradeUrl: `https://jup.lping.fun/?inputMint=So11111111111111111111111111111111111111112&outputMint=${encodeURIComponent(cleanMint)}`,
+                solscanUrl: `https://solscan.io/token/${encodeURIComponent(cleanMint)}`,
+                chartPoints: deltaPts,
+                chartSource: deltaPts.length >= 2 ? "deltas" : "none",
+              });
+            }
+          }
+        } catch {
+          // fall through
+        }
+        out = {
+          ok: true,
+          query: cleanMint,
+          kind: "mint",
+          accountKind: "mint",
+          items,
+          ...(items.length === 0 ? { error: "Token mint found (no indexed price yet)" } : {}),
+        };
+      } else if (accExec) {
+        out = {
+          ok: true,
+          query: cleanMint,
+          kind: "mint",
+          accountKind: "program",
+          solBalance: accLamports / 1e9,
+          items: [],
+        };
+      } else {
+        out = {
+          ok: true,
+          query: cleanMint,
+          kind: "mint",
+          accountKind: "wallet",
+          solBalance: accLamports / 1e9,
+          items: [],
+        };
+      }
+    } else {
+      out = {
+        ok: items.length > 0,
+        query: isMint ? cleanMint : cleanSym,
+        kind: isMint ? "mint" : "symbol",
+        ...(items.length > 0 ? { accountKind: "mint" as const } : {}),
+        items,
+        ...(items.length === 0 ? { error: "No live Solana match found" } : {}),
+      };
+    }
     tokenIntelCache.set(cacheKey, { ts: Date.now(), data: out });
     return out;
   } catch (e) {

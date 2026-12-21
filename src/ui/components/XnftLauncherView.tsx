@@ -115,6 +115,7 @@ export function XnftLauncherView({
   const [selectedOnchain, setSelectedOnchain] = useState<OnchainXnftRecord | null>(null);
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewUri, setReviewUri] = useState("");
+  const [failedIcons, setFailedIcons] = useState<Record<string, boolean>>({});
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
   const activeOrigin = activeApp ? isSafeHttpsOrigin(activeApp.origin) : null;
@@ -665,9 +666,25 @@ export function XnftLauncherView({
                       style={{
                         background: `${accent}1c`,
                         borderColor: `${accent}55`,
+                        overflow: "hidden",
+                        position: "relative",
                       }}
                     >
-                      {app.iconText}
+                      {!failedIcons[app.id] ? (
+                        <img
+                          src={`https://wallet.lping.fun/api/icon?origin=${encodeURIComponent(safeUrl)}`}
+                          alt=""
+                          width={26}
+                          height={26}
+                          loading="lazy"
+                          style={{ width: 26, height: 26, objectFit: "contain", borderRadius: 6 }}
+                          onError={() =>
+                            setFailedIcons((prev) => (prev[app.id] ? prev : { ...prev, [app.id]: true }))
+                          }
+                        />
+                      ) : (
+                        app.iconText
+                      )}
                       <span
                         className={`sw-xnft-status-dot ${app.status === "wip" ? "sw-xnft-status-dot--wip" : ""}`}
                         title={app.status === "prod" ? "Production" : "WIP"}
@@ -745,7 +762,7 @@ export function XnftLauncherView({
           ) : mainnetFiltered.length === 0 ? (
             <div className="sw-row-sub">No matching mainnet xNFTs.</div>
           ) : (
-            <div className="sw-list" style={{ maxHeight: 360, overflowY: "auto" }}>
+            <div className="sw-list" style={{ maxHeight: "max(360px, calc(100vh - 280px))", overflowY: "auto" }}>
               {mainnetFiltered.slice(0, 60).map(({ x, rep }) => (
                 <button
                   key={x.address}

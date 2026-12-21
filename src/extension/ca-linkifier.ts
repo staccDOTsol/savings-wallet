@@ -370,9 +370,50 @@ export function initCaLinkifier(): void {
   ) {
     const card = ensurePopover();
     card.textContent = "";
+    if (data.accountKind === "wallet" || data.accountKind === "program") {
+      const isProg = data.accountKind === "program";
+      const head = el("div", "head");
+      head.appendChild(el("div", "logo-fallback", isProg ? "PRG" : "WAL"));
+      const titles = el("div", "titles");
+      const symLine = el("div", "sym");
+      symLine.appendChild(el("span", "", isProg ? "Solana Program" : "Solana Wallet"));
+      const copyBtn = el("button", "mint-btn", shortMint(data.query));
+      copyBtn.type = "button";
+      copyBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        void navigator.clipboard?.writeText(data.query).then(() => {
+          copyBtn.textContent = "Copied ✓";
+          window.setTimeout(() => (copyBtn.textContent = shortMint(data.query)), 1000);
+        });
+      });
+      symLine.appendChild(copyBtn);
+      titles.appendChild(symLine);
+      titles.appendChild(
+        el(
+          "div",
+          "name",
+          isProg
+            ? "Executable account (not a token mint)"
+            : `${typeof data.solBalance === "number" ? `${data.solBalance.toFixed(4)} SOL` : "Account"} · Not a token mint`,
+        ),
+      );
+      head.appendChild(titles);
+      card.appendChild(head);
+      const ctaRow = el("div", "cta-row");
+      const scan = el("a", "cta", "View on Solscan ↗");
+      scan.href = `https://solscan.io/account/${encodeURIComponent(data.query)}`;
+      scan.target = "_blank";
+      scan.rel = "noopener noreferrer";
+      ctaRow.appendChild(scan);
+      card.appendChild(ctaRow);
+      positionCard(anchorRect);
+      return;
+    }
+
     if (!data.ok || data.items.length === 0) {
-      card.appendChild(el("div", "muted", data.error || "No Solana pool found on DexScreener"));
-      if (data.kind === "mint") {
+      card.appendChild(el("div", "muted", data.error || "No live Solana match found"));
+      if (data.kind === "mint" && data.accountKind === "mint") {
         const row = el("div", "cta-row");
         const cta = el("a", "cta", "Trade on jup.lping.fun →");
         cta.href = tradeUrlForMint(data.query);

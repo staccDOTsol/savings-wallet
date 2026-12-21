@@ -948,6 +948,66 @@ export default {
       return jsonResponse({ ok: false, error: "on-chain xNFT index not published" }, 404);
     }
 
+    if (path === "/api/icon") {
+      const rawOrigin = (url.searchParams.get("origin") ?? "").trim();
+      let parsed: URL;
+      try {
+        parsed = new URL(rawOrigin);
+      } catch {
+        return jsonResponse({ ok: false, error: "Invalid origin" }, 400);
+      }
+      const h = parsed.hostname.toLowerCase();
+      if (
+        parsed.protocol !== "https:" ||
+        !h.includes(".") ||
+        h === "localhost" ||
+        h.endsWith(".local") ||
+        /^(\d+\.){3}\d+$/.test(h) ||
+        h.includes(":")
+      ) {
+        return jsonResponse({ ok: false, error: "Blocked origin" }, 400);
+      }
+      const cacheKey = new Request(`${origin}/api/icon?origin=${encodeURIComponent(parsed.origin)}`, { method: "GET" });
+      const edgeCache = (caches as unknown as { default?: Cache }).default;
+      if (edgeCache) {
+        const hit = await edgeCache.match(cacheKey);
+        if (hit) return hit;
+      }
+      const candidates = [`${parsed.origin}/favicon.svg`, `${parsed.origin}/favicon.ico`, `${parsed.origin}/apple-touch-icon.png`];
+      for (const target of candidates) {
+        try {
+          const r = await fetch(target, {
+            signal: AbortSignal.timeout(3_000),
+            headers: { "user-agent": "SavingsWalletIconProxy/1.0" },
+          });
+          const ct = (r.headers.get("content-type") ?? "").toLowerCase();
+          if (r.ok && (ct.startsWith("image/") || ct.includes("icon") || target.endsWith(".svg"))) {
+            const buf = await r.arrayBuffer();
+            if (buf.byteLength > 0 && buf.byteLength <= 200_000) {
+              const resp = new Response(buf, {
+                status: 200,
+                headers: {
+                  ...CORS_HEADERS,
+                  "content-type": ct.startsWith("image/") ? ct : target.endsWith(".svg") ? "image/svg+xml" : "image/x-icon",
+                  "cache-control": "public, max-age=86400",
+                },
+              });
+              if (edgeCache) await edgeCache.put(cacheKey, resp.clone());
+              return resp;
+            }
+          }
+        } catch {
+          // try next candidate
+        }
+      }
+      const miss = new Response(null, {
+        status: 404,
+        headers: { ...CORS_HEADERS, "cache-control": "public, max-age=3600" },
+      });
+      if (edgeCache) await edgeCache.put(cacheKey, miss.clone());
+      return miss;
+    }
+
     if (path === "/api/token-meta") {
       const raw = (url.searchParams.get("mints") ?? "").trim();
       const mints = Array.from(

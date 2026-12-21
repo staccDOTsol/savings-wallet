@@ -1437,14 +1437,14 @@
 
 .sw-xnft-frame {
   width: 100%;
-  height: 540px;
+  height: max(460px, calc(100vh - 178px));
   border: none;
   background: #0a0d12;
   display: block;
 }
 
 .sw-shell--popup .sw-xnft-frame {
-  height: 446px;
+  height: max(446px, calc(100vh - 156px));
 }
 
 .sw-xnft-pr-bar {
@@ -1463,10 +1463,6 @@
   .sw-xnft-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
-  }
-
-  .sw-xnft-frame {
-    height: 500px;
   }
 }
 
