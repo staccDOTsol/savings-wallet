@@ -1034,6 +1034,81 @@ export default {
       return resp;
     }
 
+    if (path === "/og/wallet.svg" || path === "/og.svg") {
+      const esc = (s: string) =>
+        String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      let locked = "$—";
+      let earned = "$—";
+      let upnl = "$—";
+      let locks = "live";
+      try {
+        const cr = await fetch("https://jup.lping.fun/api/counters", {
+          headers: { accept: "application/json" },
+        });
+        if (cr.ok) {
+          const cj = (await cr.json()) as {
+            lockCount?: number;
+            savedCostUsd?: number;
+            yieldedUsd?: number;
+            paidUsd?: number;
+            upnlUsd?: number;
+            upnlPct?: number;
+          };
+          const fmtU = (v: number) => {
+            const a = Math.abs(v);
+            if (!Number.isFinite(v)) return "$0.00";
+            if (a === 0) return "$0.00";
+            if (a < 0.01) return `${v < 0 ? "-" : ""}$${a.toFixed(4)}`;
+            return `${v < 0 ? "-" : ""}$${a.toFixed(2)}`;
+          };
+          locked = fmtU(cj.savedCostUsd ?? 0);
+          earned = `+${fmtU((cj.yieldedUsd ?? 0) + (cj.paidUsd ?? 0))}`;
+          upnl = `${(cj.upnlUsd ?? 0) >= 0 ? "+" : ""}${fmtU(cj.upnlUsd ?? 0)} (${(cj.upnlPct ?? 0) >= 0 ? "+" : ""}${(cj.upnlPct ?? 0).toFixed(1)}%)`;
+          locks = `${cj.lockCount ?? 0} locks`;
+        }
+      } catch {
+        // render honest dash placeholders if upstream unavailable
+      }
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <radialGradient id="g" cx="72%" cy="46%" r="52%">
+      <stop offset="0%" stop-color="#a3e635" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#0a0d12" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="630" fill="#0a0d12"/>
+  <rect width="1200" height="630" fill="url(#g)"/>
+  <g stroke="#1b2230" stroke-width="1" opacity="0.5">
+    <line x1="0" y1="158" x2="1200" y2="158"/><line x1="0" y1="315" x2="1200" y2="315"/><line x1="0" y1="472" x2="1200" y2="472"/>
+    <line x1="300" y1="0" x2="300" y2="630"/><line x1="600" y1="0" x2="600" y2="630"/><line x1="900" y1="0" x2="900" y2="630"/>
+  </g>
+  <rect x="76" y="138" width="52" height="52" rx="14" fill="#a3e635" fill-opacity="0.12" stroke="#a3e635" stroke-opacity="0.45"/>
+  <text x="148" y="176" fill="#f3f5f7" font-family="Inter,system-ui,sans-serif" font-size="30" font-weight="700">Savings Wallet</text>
+  <text x="76" y="290" fill="#f3f5f7" font-family="Inter,system-ui,sans-serif" font-size="76" font-weight="800" letter-spacing="-2">SAVINGS</text>
+  <text x="76" y="366" fill="#a3e635" font-family="Inter,system-ui,sans-serif" font-size="76" font-weight="800" letter-spacing="-2">WALLET.</text>
+  <rect x="76" y="408" width="545" height="42" rx="21" fill="#131923" stroke="#263042"/>
+  <text x="98" y="435" fill="#9ca8bb" font-family="IBM Plex Mono,monospace" font-size="18" font-weight="500">0x81 · xNFTs · AllDomains/SNS/Tor · 0.45%</text>
+  <rect x="690" y="140" width="434" height="330" rx="22" fill="#11161f" stroke="#232c3d"/>
+  <text x="726" y="190" fill="#8b97ab" font-family="IBM Plex Mono,monospace" font-size="16">LIVE · ${esc(locks)}</text>
+  <text x="726" y="240" fill="#9ca8bb" font-family="Inter,sans-serif" font-size="17">Locked Forever (Sunk)</text>
+  <text x="726" y="280" fill="#f3f5f7" font-family="IBM Plex Mono,monospace" font-size="34" font-weight="700">${esc(locked)}</text>
+  <line x1="726" y1="306" x2="1088" y2="306" stroke="#232c3d"/>
+  <text x="726" y="340" fill="#9ca8bb" font-family="Inter,sans-serif" font-size="17">Earned (Realized)</text>
+  <text x="726" y="376" fill="#a3e635" font-family="IBM Plex Mono,monospace" font-size="28" font-weight="700">${esc(earned)}</text>
+  <text x="726" y="418" fill="#9ca8bb" font-family="Inter,sans-serif" font-size="17">uPnL (Unrealized)</text>
+  <text x="726" y="448" fill="#d9f99d" font-family="IBM Plex Mono,monospace" font-size="24" font-weight="600">${esc(upnl)}</text>
+  <text x="76" y="566" fill="#6f7c91" font-family="IBM Plex Mono,monospace" font-size="18">wallet.lping.fun · lping.fun · toroSOL · holosol.xyz</text>
+</svg>`;
+      return new Response(svg, {
+        status: 200,
+        headers: {
+          ...CORS_HEADERS,
+          "content-type": "image/svg+xml; charset=utf-8",
+          "cache-control": "public, max-age=60",
+        },
+      });
+    }
+
     if (path === "/api/ouija-directory") {
       const regReq = new Request(new URL("/ouija/directory.json", request.url), {
         method: "GET",
