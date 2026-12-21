@@ -365,6 +365,23 @@ async function executeApprovedAction(approval: PendingApproval): Promise<unknown
     const signed: string[] = [];
     for (const raw of txs) {
       const target = await maybeWrapWithSwigSignV2(raw, active.pubkey, cfg.rpcUrl);
+      const wrappedInSwig = target !== raw;
+      if (wrappedInSwig) {
+        if (txs.length > 1) {
+          throw new RetryableApprovalError(
+            "Batch signAllTransactions requires EOA mode — switch signer or sign 1 tx at a time.",
+          );
+        }
+        // dApps like jup.ag reject modified messageBytes on signTransaction; broadcast Swig signV2 directly!
+        const s = await signWireTransaction(target, keypair);
+        const sent = await sendAndConfirmWire(s, cfg.rpcUrl);
+        return {
+          directBroadcast: true,
+          signature: sent.signature,
+          slot: sent.slot,
+          solscanUrl: `https://solscan.io/tx/${sent.signature}`,
+        };
+      }
       const s = await signWireTransaction(target, keypair);
       signed.push(encodeBase64(s));
     }
@@ -484,7 +501,12 @@ async function handleBridgeRequest(origin: string, req: BridgeRequest): Promise<
     kind === "signAndSendTransactionV1";
   if (isTxSign && vault.isUnlocked && approval.txsBase64?.length) {
     const cfg = await loadWalletConfig(vaultStorage);
-    const ruleActive = Boolean(cfg.autoApproveGlobal || cfg.autoApproveOrigins[origin]?.enabled);
+    const sm = await loadSignerMode();
+    const isDirectSignOnly =
+      kind === "signTransaction" || kind === "signTransactionV1" || kind === "signAllTransactions";
+    const ruleActive =
+      !(sm.mode === "swig" && isDirectSignOnly) &&
+      Boolean(cfg.autoApproveGlobal || cfg.autoApproveOrigins[origin]?.enabled);
     if (ruleActive) {
       const swigAddress = vault.getActiveAccount().swigAddress;
       let allPass = true;
@@ -516,6 +538,7 @@ async function getBackgroundState(): Promise<PopupBackgroundState> {
   const cfg = await loadWalletConfig(vaultStorage);
   autoLockMinutes = cfg.autoLockMinutes;
   const origins = await getConnectedOrigins();
+  const sm = await loadSignerMode();
   return {
     hasVault,
     unlocked: vault.isUnlocked,
@@ -528,6 +551,8 @@ async function getBackgroundState(): Promise<PopupBackgroundState> {
     autoLockMinutes: cfg.autoLockMinutes,
     autoApproveGlobal: cfg.autoApproveGlobal,
     autoApproveOrigins: cfg.autoApproveOrigins,
+    signerMode: sm.mode,
+    swigWalletAddress: sm.swigWalletAddress ?? null,
   };
 }
 
@@ -643,6 +668,19 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
         const result = await executeApprovedAction(entry.approval);
         pendingApprovals.delete(msg.id);
         markApprovalResolved(msg.id);
+        const rObj = result as { directBroadcast?: boolean; signature?: string; solscanUrl?: string } | null;
+        if (rObj?.directBroadcast && rObj.signature) {
+          // Tell the dApp honestly that Swig already executed & confirmed the tx so it doesn't reject or retry!
+          entry.resolve(
+            makeReply(
+              msg.id,
+              false,
+              undefined,
+              `Swig signV2 confirmed on-chain: ${rObj.solscanUrl ?? `https://solscan.io/tx/${rObj.signature}`}`,
+            ),
+          );
+          return { ok: true, result };
+        }
         entry.resolve(makeReply(msg.id, true, result));
         return { ok: true, result };
       } catch (e) {

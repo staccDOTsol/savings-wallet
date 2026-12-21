@@ -109,4 +109,6 @@ export interface PopupBackgroundState {
   autoLockMinutes: number;
   autoApproveGlobal: boolean;
   autoApproveOrigins: Record<string, AutoApproveRule>;
+  signerMode?: "swig" | "eoa";
+  swigWalletAddress?: string | null;
 }

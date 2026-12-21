@@ -23,6 +23,8 @@ interface ApprovalViewProps {
   rpcUrl: string;
   readOnly?: boolean;
   extLocked?: boolean;
+  directBroadcastSwig?: boolean;
+  confirmedTx?: { signature: string; slot?: number; solscanUrl: string } | null;
   originAutoApproved?: boolean;
   busy?: boolean;
   error?: string | null;
@@ -30,6 +32,7 @@ interface ApprovalViewProps {
   onAutoSaveRatesChange?: (inBps: number, outBps: number) => void;
   onApprove: (opts?: ApprovalApproveOpts) => void;
   onReject: () => void;
+  onDone?: () => void;
 }
 
 function fmtBpsPct(bps: number): string {
@@ -82,6 +85,8 @@ export function ApprovalView({
   rpcUrl,
   readOnly = false,
   extLocked = false,
+  directBroadcastSwig = false,
+  confirmedTx = null,
   originAutoApproved = false,
   busy = false,
   error = null,
@@ -89,6 +94,7 @@ export function ApprovalView({
   onAutoSaveRatesChange,
   onApprove,
   onReject,
+  onDone,
 }: ApprovalViewProps) {
   const [localOn, setLocalOn] = useState(autoSaveEnabled);
   const [inBps, setInBps] = useState(request.autoSave?.inBps ?? 45);
@@ -263,21 +269,74 @@ export function ApprovalView({
   const needsUnlock = extLocked;
   const regBlocking = regChecked && Boolean(request.mintInit?.isMintInit) && (!regQuote || !regQuote.available || regChecking);
 
+  if (confirmedTx) {
+    return (
+      <section className="sw-card" aria-label="Transaction confirmed">
+        <div className="sw-card-head">
+          <div style={{ minWidth: 0 }}>
+            <h1 className="sw-card-title" style={{ fontSize: 15 }}>
+              Swig signV2 Confirmed
+            </h1>
+            <div className="sw-row-sub mono" style={{ marginTop: 2 }}>
+              {confirmedTx.slot ? `Slot ${confirmedTx.slot.toLocaleString()}` : "Confirmed on Solana"}
+            </div>
+          </div>
+          <span className="sw-badge sw-badge--accent">On-Chain ✓</span>
+        </div>
+        <div className="sw-well">
+          <div className="sw-kv">
+            <span className="sw-kv-k">Signature</span>
+            <span className="sw-kv-v mono tnum">
+              {confirmedTx.signature.slice(0, 6)}…{confirmedTx.signature.slice(-6)}
+            </span>
+          </div>
+          <div className="sw-row-sub">
+            Broadcast directly via Swig PDA (dApp anti-tamper blocks modified return bytes).
+          </div>
+        </div>
+        <div className="sw-approval-cta">
+          <a
+            href={confirmedTx.solscanUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="sw-btn sw-btn--primary sw-btn--full"
+            style={{ textDecoration: "none" }}
+          >
+            View on Solscan →
+          </a>
+          <button
+            type="button"
+            className="sw-btn sw-btn--ghost sw-btn--full"
+            onClick={() => (onDone ? onDone() : window.close())}
+          >
+            Done
+          </button>
+        </div>
+      </section>
+    );
+  }
+
   const ctaLabel = readOnly
     ? "Preview Only (Watch Wallet)"
     : busy
-      ? "Signing…"
+      ? directBroadcastSwig
+        ? "Broadcasting Swig…"
+        : "Signing…"
       : overLimit
         ? "Exceeds Wire Limit"
         : needsUnlock
           ? regChecked && regQuote?.available
             ? `Unlock & Register ${regQuote.domain}`
-            : "Unlock & Approve"
+            : directBroadcastSwig
+              ? "Unlock & Broadcast (Swig)"
+              : "Unlock & Approve"
           : regChecked && regQuote?.available
             ? `Approve & Register ${regQuote.domain}`
             : simFailed
               ? "Sign Anyway (Sim Failed)"
-              : "Approve & Sign";
+              : directBroadcastSwig
+                ? "Approve & Broadcast (Swig)"
+                : "Approve & Sign";
 
   return (
     <section className="sw-card" aria-label="Transaction approval">

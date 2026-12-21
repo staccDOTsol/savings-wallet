@@ -313,6 +313,13 @@ export function App({ mode }: AppProps) {
   const [approval, setApproval] = useState<ApprovalRequest | null>(null);
   const [extApprovalId, setExtApprovalId] = useState<string | null>(null);
   const [extLocked, setExtLocked] = useState(false);
+  const [extSignerMode, setExtSignerMode] = useState<"swig" | "eoa">("eoa");
+  const [extSwigWallet, setExtSwigWallet] = useState<string | null>(null);
+  const [confirmedTx, setConfirmedTx] = useState<{
+    signature: string;
+    slot?: number;
+    solscanUrl: string;
+  } | null>(null);
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [approvalError, setApprovalError] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<{ kind: "accent" | "danger"; text: string } | null>(null);
@@ -493,8 +500,10 @@ export function App({ mode }: AppProps) {
 
     if (pendingApprovalParam) {
       void sendPopupMsg<PopupBackgroundState>({ type: "swig:getState" }).then((st) => {
-        if (alive && st && typeof st.unlocked === "boolean") {
-          setExtLocked(!st.unlocked);
+        if (alive && st) {
+          if (typeof st.unlocked === "boolean") setExtLocked(!st.unlocked);
+          if (st.signerMode === "swig" || st.signerMode === "eoa") setExtSignerMode(st.signerMode);
+          setExtSwigWallet(st.swigWalletAddress ?? null);
         }
       });
       void sendPopupMsg<({ ok?: boolean; approval?: PendingApproval | null } & Partial<PendingApproval>)>({
@@ -1157,7 +1166,12 @@ export function App({ mode }: AppProps) {
           setExtLocked(false);
           if (st.activePubkey) buyerPk = st.activePubkey;
         }
-        const resp = await sendPopupMsg<{ ok?: boolean; locked?: boolean; error?: string }>({
+        const resp = await sendPopupMsg<{
+          ok?: boolean;
+          locked?: boolean;
+          error?: string;
+          result?: { directBroadcast?: boolean; signature?: string; slot?: number; solscanUrl?: string };
+        }>({
           type: "swig:resolveApproval",
           id: extApprovalId,
           approved: true,
@@ -1176,6 +1190,14 @@ export function App({ mode }: AppProps) {
           if (!regResp?.ok) {
             throw new Error(`Approved tx, but domain register failed: ${regResp?.error ?? "unknown error"}`);
           }
+        }
+        if (resp.result?.directBroadcast && resp.result.signature) {
+          setConfirmedTx({
+            signature: resp.result.signature,
+            slot: resp.result.slot,
+            solscanUrl: resp.result.solscanUrl ?? `https://solscan.io/tx/${resp.result.signature}`,
+          });
+          return;
         }
         window.close();
         return;
@@ -1379,12 +1401,25 @@ export function App({ mode }: AppProps) {
             </section>
           ) : approval ? (
             <ApprovalView
-              request={approval}
+              request={
+                extApprovalId && extSignerMode === "swig" && extSwigWallet && approval.kind !== "signMessage"
+                  ? {
+                      ...approval,
+                      activeRoleLabel: `Swig PDA · ${shortAddr(extSwigWallet, 4, 4)} (direct RPC)`,
+                    }
+                  : approval
+              }
               txSimEnabled={matrix.modules.txSim}
               autoSaveEnabled={matrix.modules.autoSave}
               rpcUrl={effectiveRpc}
               readOnly={watchOnly}
               extLocked={Boolean(extApprovalId && extLocked)}
+              directBroadcastSwig={Boolean(
+                extApprovalId &&
+                  extSignerMode === "swig" &&
+                  approval.kind !== "signMessage",
+              )}
+              confirmedTx={confirmedTx}
               originAutoApproved={autoApproveHook.isOriginAllowed(approval.origin)}
               onToggleAutoSave={(next) => {
                 if (next !== matrix.modules.autoSave) toggleModule("autoSave");
@@ -1398,6 +1433,7 @@ export function App({ mode }: AppProps) {
                 if (!watchOnly) void handleApprove(opts);
               }}
               onReject={handleReject}
+              onDone={() => window.close()}
             />
           ) : !unlocked && tab !== "xnfts" ? (
             <>
