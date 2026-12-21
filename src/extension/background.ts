@@ -132,17 +132,32 @@ async function maybeWrapWithSwigSignV2(
     alreadySwig = p.programIds.includes(SWIG_PROGRAM_ID);
     targetsSwigWallet = p.staticAddresses.includes(sm.swigWalletAddress);
     if (alreadySwig || !targetsSwigWallet) return rawWire;
+    const preSignedOther = p.signatures.some(
+      (sig, idx) =>
+        p.signerPubkeys[idx] !== sm.swigWalletAddress && sig.some((b) => b !== 0),
+    );
+    if (preSignedOther) {
+      throw new Error(
+        "Jupiter Ultra / co-signed tx (2+ signers) cannot be wrapped in Swig signV2. Tap EOA pill or disable Ultra gasless on jup.ag.",
+      );
+    }
+    const isV1Writable = (idx: number) =>
+      idx < p.numRequiredSignatures - p.numReadonlySignedAccounts ||
+      (idx >= p.numRequiredSignatures && idx < p.numAddresses - p.numReadonlyUnsignedAccounts);
     for (const ix of p.instructions) {
       const pid = p.staticAddresses[ix.programIdIndex];
       if (!pid || pid === "ComputeBudget111111111111111111111111111111") continue;
       innerIxs.push(
         new TransactionInstruction({
           programId: new PublicKey(pid),
-          keys: ix.accountIndices.map((idx) => ({
-            pubkey: new PublicKey(p.staticAddresses[idx]),
-            isSigner: p.signerPubkeys.includes(p.staticAddresses[idx]) && p.staticAddresses[idx] === sm.swigWalletAddress,
-            isWritable: true,
-          })),
+          keys: ix.accountIndices.map((idx) => {
+            const addr = p.staticAddresses[idx];
+            return {
+              pubkey: new PublicKey(addr),
+              isSigner: idx < p.numRequiredSignatures && addr === sm.swigWalletAddress,
+              isWritable: isV1Writable(idx),
+            };
+          }),
           data: Buffer.from(ix.data),
         }),
       );
@@ -154,8 +169,20 @@ async function maybeWrapWithSwigSignV2(
     alreadySwig = keys.includes(SWIG_PROGRAM_ID);
     targetsSwigWallet = keys.includes(sm.swigWalletAddress);
     if (alreadySwig || !targetsSwigWallet) return rawWire;
+    const preSignedOther = vtx.signatures.some(
+      (sig, idx) => keys[idx] !== sm.swigWalletAddress && sig.some((b) => b !== 0),
+    );
+    if (preSignedOther) {
+      throw new Error(
+        "Co-signed dApp tx (2+ signers) cannot be wrapped in Swig signV2. Switch to EOA pill to sign as-is.",
+      );
+    }
     const lookups = "addressTableLookups" in msg ? msg.addressTableLookups : [];
-    if (lookups.length > 0) return rawWire; // ALT-compressed dApp swaps stay untouched unless expanded
+    if (lookups.length > 0) {
+      throw new Error(
+        "ALT-compressed dApp tx cannot yet wrap in Swig signV2 — switch to EOA pill for this route.",
+      );
+    }
     for (const ix of msg.compiledInstructions) {
       const pid = keys[ix.programIdIndex];
       if (!pid || pid === "ComputeBudget111111111111111111111111111111") continue;
@@ -183,7 +210,10 @@ async function maybeWrapWithSwigSignV2(
     format: rawWire[0] === V1_VERSION_PREFIX ? "v1" : "v0",
   });
   const sim = await simulateTx(wrapped.wireBytes, { rpcUrl, swigAddress: sm.swigAddress });
-  return sim.ok ? wrapped.wireBytes : rawWire;
+  if (!sim.ok) {
+    throw new Error(`Swig signV2 sim failed: ${sim.err ?? "unknown error"}`);
+  }
+  return wrapped.wireBytes;
 }
 
 async function resetAutoLock(): Promise<void> {
