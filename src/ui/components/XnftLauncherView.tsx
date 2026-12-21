@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EXT_BRIDGE_CHANNEL, type BridgeRequest } from "../../core/protocol.ts";
+import {
+  XNFT_PROGRAM_ID,
+  computeReputationScore,
+  type OnchainReviewRecord,
+  type OnchainXnftRecord,
+  type OnchainXnftsIndex,
+} from "../../core/xnft-reviews.ts";
+import { shortAddr } from "../constants.ts";
 import type { XnftCategory, XnftEntry } from "../types.ts";
 import { CheckGlyph, CopyGlyph, ExternalGlyph } from "./Icons.tsx";
 
@@ -12,6 +20,8 @@ const CATEGORIES: Array<{ id: "all" | XnftCategory; label: string }> = [
   { id: "rpc", label: "RPC" },
   { id: "tools", label: "TOOLS" },
 ];
+
+type MainnetSort = "rep" | "installs" | "rating" | "name";
 
 const ALLOWED_METHODS = new Set<string>([
   "connect",
@@ -80,6 +90,7 @@ interface XnftLauncherViewProps {
   autoSaveOn: boolean;
   onSelectApp: (app: XnftEntry | null) => void;
   onBridgeRequest: (params: XnftBridgeHandlerParams) => void;
+  onSubmitReview?: (params: { xnft: OnchainXnftRecord; rating: number; uri: string }) => void;
 }
 
 export function XnftLauncherView({
@@ -89,16 +100,51 @@ export function XnftLauncherView({
   autoSaveOn,
   onSelectApp,
   onBridgeRequest,
+  onSubmitReview,
 }: XnftLauncherViewProps) {
+  const [sourceTab, setSourceTab] = useState<"featured" | "mainnet">("featured");
+  const [mainnetSort, setMainnetSort] = useState<MainnetSort>("rep");
   const [query, setQuery] = useState("");
   const [cat, setCat] = useState<"all" | XnftCategory>("all");
   const [customUrl, setCustomUrl] = useState("");
   const [customBusy, setCustomBusy] = useState(false);
   const [customErr, setCustomErr] = useState<string | null>(null);
   const [copiedStarter, setCopiedStarter] = useState(false);
+
+  const [onchainIndex, setOnchainIndex] = useState<OnchainXnftsIndex | null>(null);
+  const [selectedOnchain, setSelectedOnchain] = useState<OnchainXnftRecord | null>(null);
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewUri, setReviewUri] = useState("");
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
   const activeOrigin = activeApp ? isSafeHttpsOrigin(activeApp.origin) : null;
+
+  // Load real mainnet xNFTs + Coral Review PDAs (zero gate)
+  useEffect(() => {
+    let alive = true;
+    const isExt = typeof location !== "undefined" && /^(chrome|moz)-extension:/i.test(location.protocol);
+    const urls = isExt
+      ? ["https://wallet.lping.fun/api/xnfts/onchain"]
+      : ["/api/xnfts/onchain", "/xnfts/onchain-xnfts.json"];
+    (async () => {
+      for (const u of urls) {
+        try {
+          const res = await fetch(u, { headers: { accept: "application/json" } });
+          if (!res.ok) continue;
+          const j = (await res.json()) as OnchainXnftsIndex;
+          if (alive && Array.isArray(j?.xnfts)) {
+            setOnchainIndex(j);
+            break;
+          }
+        } catch {
+          // try fallback
+        }
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // Strict postMessage wallet bridge scoped strictly to the active iframe + exact origin
   useEffect(() => {
@@ -153,6 +199,28 @@ export function XnftLauncherView({
     return () => window.removeEventListener("message", onMessage);
   }, [activeApp, activeOrigin, onBridgeRequest]);
 
+  // Match featured entries against mainnet Coral xNFT records by name (honest badge only when matched)
+  const onchainByName = useMemo(() => {
+    const m = new Map<string, OnchainXnftRecord>();
+    for (const r of onchainIndex?.xnfts ?? []) {
+      const k = r.name.trim().toLowerCase();
+      if (k && (!m.has(k) || r.totalInstalls > (m.get(k)?.totalInstalls ?? 0))) {
+        m.set(k, r);
+      }
+    }
+    return m;
+  }, [onchainIndex]);
+
+  const reviewsByXnft = useMemo(() => {
+    const m = new Map<string, OnchainReviewRecord[]>();
+    for (const rv of onchainIndex?.reviewsSample ?? []) {
+      const arr = m.get(rv.xnft) ?? [];
+      arr.push(rv);
+      m.set(rv.xnft, arr);
+    }
+    return m;
+  }, [onchainIndex]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return entries.filter((app) => {
@@ -166,6 +234,34 @@ export function XnftLauncherView({
       );
     });
   }, [entries, query, cat]);
+
+  const mainnetFiltered = useMemo(() => {
+    const list = onchainIndex?.xnfts ?? [];
+    const q = query.trim().toLowerCase();
+    const matched = q
+      ? list.filter(
+          (x) =>
+            x.name.toLowerCase().includes(q) ||
+            x.address.toLowerCase().includes(q) ||
+            x.publisher.toLowerCase().includes(q) ||
+            x.tag.toLowerCase().includes(q),
+        )
+      : list;
+    return [...matched]
+      .map((x) => ({
+        x,
+        rep: computeReputationScore(x.avgRating, x.numRatings, x.totalInstalls, x.suspended),
+      }))
+      .sort((a, b) => {
+        if (mainnetSort === "installs") return b.x.totalInstalls - a.x.totalInstalls;
+        if (mainnetSort === "rating") {
+          if (b.x.avgRating !== a.x.avgRating) return b.x.avgRating - a.x.avgRating;
+          return b.x.numRatings - a.x.numRatings;
+        }
+        if (mainnetSort === "name") return a.x.name.localeCompare(b.x.name);
+        return b.rep - a.rep;
+      });
+  }, [onchainIndex, query, mainnetSort]);
 
   const handleCopyStarter = async () => {
     try {
@@ -243,9 +339,132 @@ export function XnftLauncherView({
     setCustomUrl("");
   };
 
+  // On-chain xNFT detail + Permissionless Review composer
+  if (selectedOnchain) {
+    const rep = computeReputationScore(
+      selectedOnchain.avgRating,
+      selectedOnchain.numRatings,
+      selectedOnchain.totalInstalls,
+      selectedOnchain.suspended,
+    );
+    const sampleReviews = reviewsByXnft.get(selectedOnchain.address) ?? [];
+    return (
+      <section className="sw-card" aria-label={`${selectedOnchain.name} on-chain reputation`}>
+        <div className="sw-card-head">
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+            <button type="button" className="sw-btn sw-btn--xs" onClick={() => setSelectedOnchain(null)}>
+              ← List
+            </button>
+            <h2 className="sw-card-title" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+              {selectedOnchain.name}
+            </h2>
+          </div>
+          <span className={`sw-badge mono tnum ${rep >= 60 ? "sw-badge--accent" : ""}`}>
+            Rep {rep}
+          </span>
+        </div>
+
+        <div className="sw-well" style={{ gap: 5, fontSize: 11.5 }}>
+          <div className="sw-kv">
+            <span className="sw-kv-k">Coral PDA</span>
+            <span className="sw-kv-v mono">{shortAddr(selectedOnchain.address, 6, 4)}</span>
+          </div>
+          <div className="sw-kv">
+            <span className="sw-kv-k">Rating</span>
+            <span className="sw-kv-v tnum">
+              {selectedOnchain.numRatings > 0
+                ? `★ ${selectedOnchain.avgRating.toFixed(1)} (${selectedOnchain.numRatings})`
+                : "0 reviews"}
+            </span>
+          </div>
+          <div className="sw-kv">
+            <span className="sw-kv-k">Installs</span>
+            <span className="sw-kv-v mono tnum">{selectedOnchain.totalInstalls.toLocaleString()}</span>
+          </div>
+          <div className="sw-kv">
+            <span className="sw-kv-k">Curator</span>
+            <span className="sw-kv-v">
+              {selectedOnchain.curator?.verified ? "Verified ✓" : "Open / Permissionless"}
+            </span>
+          </div>
+          <div className="sw-kv">
+            <span className="sw-kv-k">Kind</span>
+            <span className="sw-kv-v mono">
+              {selectedOnchain.kind} · {selectedOnchain.tag}
+              {selectedOnchain.suspended ? " · SUSPENDED" : ""}
+            </span>
+          </div>
+        </div>
+
+        {selectedOnchain.kind === "app" && !selectedOnchain.suspended && (
+          <div className="sw-well sw-well--accent" style={{ gap: 8 }}>
+            <div className="sw-card-head">
+              <span className="sw-section-kicker">Post On-Chain Review (1–5★)</span>
+              <span className="sw-badge mono" style={{ fontSize: 9.5 }}>
+                [&quot;review&quot;, xnft, author]
+              </span>
+            </div>
+            <div style={{ display: "flex", gap: 6 }}>
+              {[1, 2, 3, 4, 5].map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  className={`sw-btn sw-btn--xs ${reviewRating === s ? "sw-btn--primary" : ""}`}
+                  style={{ flex: 1 }}
+                  onClick={() => setReviewRating(s)}
+                >
+                  {s}★
+                </button>
+              ))}
+            </div>
+            <input
+              type="text"
+              className="sw-input mono"
+              style={{ padding: "7px 9px", fontSize: 11 }}
+              value={reviewUri}
+              onChange={(e) => setReviewUri(e.target.value)}
+              placeholder="Optional https:// comment JSON URI"
+              aria-label="Optional review comment URI"
+            />
+            <button
+              type="button"
+              className="sw-btn sw-btn--sm sw-btn--primary sw-btn--full"
+              disabled={!onSubmitReview}
+              onClick={() =>
+                onSubmitReview?.({ xnft: selectedOnchain, rating: reviewRating, uri: reviewUri })
+              }
+            >
+              {onSubmitReview
+                ? `Preview & Sign ${reviewRating}★ Review`
+                : "Unlock Wallet to Post Review"}
+            </button>
+            <div className="sw-row-sub" style={{ fontSize: 10, whiteSpace: "normal" }}>
+              Enforced on-chain ({shortAddr(XNFT_PROGRAM_ID, 6, 4)}): no self-review by publisher or master token owner. Auto-prepends install PDA if missing.
+            </div>
+          </div>
+        )}
+
+        {sampleReviews.length > 0 && (
+          <div className="sw-well" style={{ gap: 6 }}>
+            <span className="sw-section-kicker">Indexed Reviews ({sampleReviews.length})</span>
+            {sampleReviews.slice(0, 6).map((rv) => (
+              <div key={rv.address} className="sw-kv" style={{ fontSize: 11 }}>
+                <span className="sw-kv-k mono">{shortAddr(rv.author, 4, 4)}</span>
+                <span className="sw-kv-v tnum" style={{ color: "var(--accent-hi)" }}>
+                  {"★".repeat(Math.max(1, Math.min(5, rv.rating)))} ({rv.rating}/5)
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    );
+  }
+
   // In-wallet embedded xNFT runtime host
   if (activeApp && activeOrigin) {
     const accent = safeAccent(activeApp.accentColor);
+    const matchedOnchain = onchainByName.get(activeApp.name.trim().toLowerCase());
     return (
       <section className="sw-xnft-host" aria-label={`${activeApp.name} runtime`}>
         <div className="sw-xnft-chrome">
@@ -282,25 +501,32 @@ export function XnftLauncherView({
             >
               {activeApp.shortName}
             </span>
-            {activeApp.verifiedPrograms ? (
+            {matchedOnchain ? (
+              <button
+                type="button"
+                className="sw-badge sw-badge--accent tnum"
+                style={{ padding: "1px 6px", fontSize: 9.5, cursor: "pointer" }}
+                onClick={() => {
+                  onSelectApp(null);
+                  setSelectedOnchain(matchedOnchain);
+                }}
+                title="View on-chain Coral reviews & reputation"
+              >
+                {matchedOnchain.numRatings > 0
+                  ? `★ ${matchedOnchain.avgRating.toFixed(1)} (${matchedOnchain.numRatings})`
+                  : "0 reviews"}
+              </button>
+            ) : activeApp.verifiedPrograms ? (
               <span className="sw-badge sw-badge--accent" style={{ padding: "1px 6px", fontSize: 9.5 }}>
                 Verified
-              </span>
-            ) : activeApp.author === "unlisted" ? (
-              <span
-                className="sw-badge"
-                style={{ padding: "1px 6px", fontSize: 9.5 }}
-                title="Free-market unlisted app — protected by pre-sign simulation & Auto-Approve safety caps"
-              >
-                UNLISTED · Free-market
               </span>
             ) : (
               <span
                 className="sw-badge"
                 style={{ padding: "1px 6px", fontSize: 9.5 }}
-                title='On-chain Coral Review PDA ["review", xnft, author] (xnft5aaTo…): 1–5 rating, prevents owner self-review'
+                title="Free-market app — protected by pre-sign simulation & Auto-Approve safety caps"
               >
-                Unreviewed
+                {activeApp.author === "unlisted" ? "UNLISTED · Free-market" : "0 on-chain reviews"}
               </span>
             )}
           </div>
@@ -346,16 +572,32 @@ export function XnftLauncherView({
       <div className="sw-card-head" style={{ flexWrap: "wrap", rowGap: 6 }}>
         <div style={{ display: "inline-flex", alignItems: "center", gap: 7, flexWrap: "wrap", minWidth: 0 }}>
           <h2 className="sw-card-title">xNFTs</h2>
-          <span className="sw-badge sw-badge--accent tnum">{entries.length} Live</span>
+          <span className="sw-badge sw-badge--accent tnum">
+            {onchainIndex ? `${onchainIndex.totalCount} Chain · ${onchainIndex.reviewsCount} Reviews` : `${entries.length} Live`}
+          </span>
         </div>
         <span className="sw-row-sub mono" style={{ flexShrink: 0 }}>0x81 Runtime</span>
-        <span
-          className="sw-badge mono"
-          style={{ fontSize: 10, maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis" }}
-          title='Permissionless on-chain reviews via Coral xNFT program xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55 — PDA ["review", xnft, author], 1–5 rating, zero editorial gate'
+      </div>
+
+      <div className="sw-seg" role="tablist" aria-label="xNFT source">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sourceTab === "featured"}
+          className={`sw-seg-btn ${sourceTab === "featured" ? "sw-seg-btn--active" : ""}`}
+          onClick={() => setSourceTab("featured")}
         >
-          Open · Permissionless reviews (xnft5aaTo…)
-        </span>
+          Built-in ({entries.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sourceTab === "mainnet"}
+          className={`sw-seg-btn ${sourceTab === "mainnet" ? "sw-seg-btn--active" : ""}`}
+          onClick={() => setSourceTab("mainnet")}
+        >
+          Mainnet ({onchainIndex?.totalCount ?? 262})
+        </button>
       </div>
 
       <form onSubmit={(e) => void handleLoadAnyUrl(e)} style={{ display: "flex", gap: 6 }}>
@@ -385,91 +627,157 @@ export function XnftLauncherView({
         style={{ padding: "8px 11px", fontSize: 12.5 }}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
-        placeholder="Search xNFTs, pools, games…"
+        placeholder={sourceTab === "mainnet" ? "Search 262 mainnet xNFTs, publisher…" : "Search xNFTs, pools, games…"}
         aria-label="Search xNFTs"
       />
 
-      <div className="sw-xnft-chips" role="tablist" aria-label="xNFT categories">
-        {CATEGORIES.map((c) => (
-          <button
-            key={c.id}
-            type="button"
-            role="tab"
-            aria-selected={cat === c.id}
-            className={`sw-xnft-chip ${cat === c.id ? "sw-xnft-chip--active" : ""}`}
-            onClick={() => setCat(c.id)}
-          >
-            {c.label}
-          </button>
-        ))}
-      </div>
-
-      {loading && entries.length === 0 ? (
-        <div className="sw-row-sub">Loading registry…</div>
-      ) : filtered.length === 0 ? (
-        <div className="sw-row-sub">No matching xNFTs found.</div>
-      ) : (
-        <div className="sw-xnft-grid">
-          {filtered.map((app) => {
-            const safeUrl = isSafeHttpsOrigin(app.origin);
-            if (!safeUrl) return null;
-            const accent = safeAccent(app.accentColor);
-            const tileContent = (
-              <>
-                <span
-                  className="sw-xnft-icon"
-                  style={{
-                    background: `${accent}1c`,
-                    borderColor: `${accent}55`,
-                  }}
-                >
-                  {app.iconText}
-                  <span
-                    className={`sw-xnft-status-dot ${app.status === "wip" ? "sw-xnft-status-dot--wip" : ""}`}
-                    title={app.status === "prod" ? "Production" : "WIP"}
-                  />
-                </span>
-                <span className="sw-xnft-name">{app.shortName}</span>
-                <span
-                  className={`sw-xnft-meta ${app.verifiedPrograms ? "sw-xnft-meta--verified" : ""}`}
-                >
-                  {!app.embeddable
-                    ? "POP-OUT ↗"
-                    : app.verifiedPrograms
-                      ? "✓ VERIFIED"
-                      : app.chain.toUpperCase()}
-                </span>
-              </>
-            );
-
-            if (!app.embeddable) {
-              return (
-                <a
-                  key={app.id}
-                  href={safeUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="sw-xnft-tile"
-                  title={app.embedNote ? `${app.name} (${app.embedNote})` : app.name}
-                >
-                  {tileContent}
-                </a>
-              );
-            }
-
-            return (
+      {sourceTab === "featured" ? (
+        <>
+          <div className="sw-xnft-chips" role="tablist" aria-label="xNFT categories">
+            {CATEGORIES.map((c) => (
               <button
-                key={app.id}
+                key={c.id}
                 type="button"
-                className="sw-xnft-tile"
-                onClick={() => onSelectApp(app)}
-                title={app.description}
+                role="tab"
+                aria-selected={cat === c.id}
+                className={`sw-xnft-chip ${cat === c.id ? "sw-xnft-chip--active" : ""}`}
+                onClick={() => setCat(c.id)}
               >
-                {tileContent}
+                {c.label}
               </button>
-            );
-          })}
-        </div>
+            ))}
+          </div>
+
+          {loading && entries.length === 0 ? (
+            <div className="sw-row-sub">Loading registry…</div>
+          ) : filtered.length === 0 ? (
+            <div className="sw-row-sub">No matching xNFTs found.</div>
+          ) : (
+            <div className="sw-xnft-grid">
+              {filtered.map((app) => {
+                const safeUrl = isSafeHttpsOrigin(app.origin);
+                if (!safeUrl) return null;
+                const accent = safeAccent(app.accentColor);
+                const tileContent = (
+                  <>
+                    <span
+                      className="sw-xnft-icon"
+                      style={{
+                        background: `${accent}1c`,
+                        borderColor: `${accent}55`,
+                      }}
+                    >
+                      {app.iconText}
+                      <span
+                        className={`sw-xnft-status-dot ${app.status === "wip" ? "sw-xnft-status-dot--wip" : ""}`}
+                        title={app.status === "prod" ? "Production" : "WIP"}
+                      />
+                    </span>
+                    <span className="sw-xnft-name">{app.shortName}</span>
+                    <span
+                      className={`sw-xnft-meta ${app.verifiedPrograms ? "sw-xnft-meta--verified" : ""}`}
+                    >
+                      {!app.embeddable
+                        ? "POP-OUT ↗"
+                        : app.verifiedPrograms
+                          ? "✓ VERIFIED"
+                          : app.chain.toUpperCase()}
+                    </span>
+                  </>
+                );
+
+                if (!app.embeddable) {
+                  return (
+                    <a
+                      key={app.id}
+                      href={safeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="sw-xnft-tile"
+                      title={app.embedNote ? `${app.name} (${app.embedNote})` : app.name}
+                    >
+                      {tileContent}
+                    </a>
+                  );
+                }
+
+                return (
+                  <button
+                    key={app.id}
+                    type="button"
+                    className="sw-xnft-tile"
+                    onClick={() => onSelectApp(app)}
+                    title={app.description}
+                  >
+                    {tileContent}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="sw-xnft-chips" role="tablist" aria-label="Reputation sort">
+            {(
+              [
+                ["rep", "TOP REP"],
+                ["installs", "INSTALLS"],
+                ["rating", "★ RATING"],
+                ["name", "A–Z"],
+              ] as Array<[MainnetSort, string]>
+            ).map(([id, lbl]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={mainnetSort === id}
+                className={`sw-xnft-chip ${mainnetSort === id ? "sw-xnft-chip--active" : ""}`}
+                onClick={() => setMainnetSort(id)}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+
+          {!onchainIndex ? (
+            <div className="sw-row-sub">Loading live mainnet index…</div>
+          ) : mainnetFiltered.length === 0 ? (
+            <div className="sw-row-sub">No matching mainnet xNFTs.</div>
+          ) : (
+            <div className="sw-list" style={{ maxHeight: 360, overflowY: "auto" }}>
+              {mainnetFiltered.slice(0, 60).map(({ x, rep }) => (
+                <button
+                  key={x.address}
+                  type="button"
+                  className="sw-row"
+                  style={{ width: "100%", textAlign: "left", cursor: "pointer" }}
+                  onClick={() => setSelectedOnchain(x)}
+                >
+                  <div className="sw-row-left" style={{ minWidth: 0 }}>
+                    <span className="sw-avatar" style={{ fontSize: 10 }}>
+                      {x.name.slice(0, 3).toUpperCase()}
+                    </span>
+                    <div className="sw-row-meta" style={{ minWidth: 0 }}>
+                      <span className="sw-row-title" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {x.name}
+                        {x.curator?.verified ? " ✓" : ""}
+                      </span>
+                      <span className="sw-row-sub mono">
+                        {x.totalInstalls.toLocaleString()} installs · {x.numRatings > 0 ? `★${x.avgRating.toFixed(1)} (${x.numRatings})` : "0 reviews"}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="sw-row-right tnum">
+                    <span className={`sw-badge mono ${rep >= 60 ? "sw-badge--accent" : ""}`} style={{ fontSize: 10 }}>
+                      Rep {rep}
+                    </span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </>
       )}
 
       <div className="sw-xnft-pr-bar">

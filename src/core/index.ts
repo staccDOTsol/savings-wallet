@@ -11,4 +11,5 @@ export * from "./auto-save.ts";
 export * from "./ouija.ts";
 export * from "./alldomains.ts";
 export * from "./mint-detect.ts";
+export * from "./xnft-reviews.ts";
 export * from "./protocol.ts";

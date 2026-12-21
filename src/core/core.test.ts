@@ -37,6 +37,15 @@ import {
 } from "./alldomains.ts";
 import { detectMintInitFromWire } from "./mint-detect.ts";
 import {
+  buildCreateInstallIx,
+  buildCreateReviewIx,
+  buildDeleteReviewIx,
+  computeReputationScore,
+  deriveInstallPda,
+  deriveReviewPda,
+  validateReviewInput,
+} from "./xnft-reviews.ts";
+import {
   decodeTxSummary,
   detectTxVersion,
   signEd25519Bytes,
@@ -640,5 +649,41 @@ describe("alldomains (10% in-kind rake 70/10/10/10 + PDAs) and mint-init introsp
     const det = detectMintInitFromWire(mintWire);
     assert.equal(det.isMintInit, true);
     assert.deepEqual(det.mints, [mint.publicKey.toBase58()]);
+  });
+});
+
+describe("xnft-reviews (permissionless Coral Review PDAs + Bayesian reputation + adversarial)", () => {
+  it("computes Bayesian reputation so established apps beat single-vote 5-star noise", () => {
+    const oneVote = computeReputationScore(5, 1, 2);
+    const established = computeReputationScore(4.8, 40, 5000);
+    const suspended = computeReputationScore(5, 100, 10000, true);
+    assert.ok(established > oneVote, `expected ${established} > ${oneVote}`);
+    assert.equal(suspended, 0);
+  });
+
+  it("derives deterministic Coral install & review PDAs and builds valid ixs", () => {
+    const author = Keypair.generate().publicKey.toBase58();
+    const xnft = "HBtfDDdrs4jz29VZHr8fw1TJjE2U4kQDnHfYiXCY2XkM";
+    const vault = Keypair.generate().publicKey.toBase58();
+    const masterToken = Keypair.generate().publicKey.toBase58();
+    const install = deriveInstallPda(author, xnft);
+    const review = deriveReviewPda(xnft, author);
+    assert.notEqual(install, review);
+    const i1 = buildCreateInstallIx({ xnft, installVault: vault, target: author });
+    const i2 = buildCreateReviewIx({ install, masterToken, xnft, author, uri: "https://example.com/r.json", rating: 5 });
+    const i3 = buildDeleteReviewIx({ xnft, author });
+    assert.equal(i1.data.length, 8);
+    assert.equal(i2.keys.length, 6);
+    assert.equal(i3.keys.length, 4);
+    assert.equal(i2.data[i2.data.length - 1], 5);
+  });
+
+  it("blocks invalid ratings and unsafe URIs (adversarial)", () => {
+    assert.throws(() => validateReviewInput(0, ""), /integer/);
+    assert.throws(() => validateReviewInput(6, ""), /integer/);
+    assert.throws(() => validateReviewInput(3.5, ""), /integer/);
+    assert.throws(() => validateReviewInput(5, "javascript:alert(1)"), /https/);
+    assert.throws(() => validateReviewInput(5, "http://insecure.example/x.json"), /https/);
+    assert.throws(() => validateReviewInput(5, "https://example.com/" + "a".repeat(260)), /exceeds/);
   });
 });

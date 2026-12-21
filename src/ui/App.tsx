@@ -38,6 +38,7 @@ import {
 import { decodeBase64, encodeBase64 } from "../core/codec.ts";
 import { buildAllDomainsRegisterTx, type AllDomainsQuote } from "../core/alldomains.ts";
 import { detectMintInitFromWire } from "../core/mint-detect.ts";
+import { buildSubmitReviewTx, type OnchainXnftRecord } from "../core/xnft-reviews.ts";
 import type { PendingApproval, PopupBackgroundState, PopupMessage } from "../core/protocol.ts";
 import { useModulesMatrix } from "./hooks/useModulesMatrix.ts";
 import { useAutoApprove } from "./hooks/useAutoApprove.ts";
@@ -1108,6 +1109,41 @@ export function App({ mode }: AppProps) {
     }
   };
 
+  const handleSubmitReview = async ({
+    xnft,
+    rating,
+    uri,
+  }: {
+    xnft: OnchainXnftRecord;
+    rating: number;
+    uri: string;
+  }) => {
+    if (!unlocked || !eoaAddress) {
+      setStatusBanner({ kind: "danger", text: "Unlock Savings Wallet to post an on-chain review." });
+      return;
+    }
+    try {
+      const built = await buildSubmitReviewTx({
+        xnft,
+        author: eoaAddress,
+        rating,
+        uri,
+        rpcUrl: effectiveRpc,
+      });
+      await previewWire(
+        built.wireBytes,
+        `Coral xNFT Review · ${xnft.name}`,
+        0,
+        `${rating}★${built.needsInstall ? " + install PDA" : ""}`,
+      );
+    } catch (err) {
+      setStatusBanner({
+        kind: "danger",
+        text: err instanceof Error ? err.message : "Failed to build Coral review tx",
+      });
+    }
+  };
+
   const handleReject = () => {
     if (extApprovalId) {
       void sendPopupMsg({ type: "swig:resolveApproval", id: extApprovalId, approved: false }).then(() => {
@@ -1261,6 +1297,7 @@ export function App({ mode }: AppProps) {
                 autoSaveOn={matrix.modules.autoSave}
                 onSelectApp={setActiveXnft}
                 onBridgeRequest={(params) => void handleXnftBridgeRequest(params)}
+                onSubmitReview={unlocked && eoaAddress ? (p) => void handleSubmitReview(p) : undefined}
               />
             </>
           ) : (
@@ -1306,6 +1343,7 @@ export function App({ mode }: AppProps) {
                   autoSaveOn={matrix.modules.autoSave}
                   onSelectApp={setActiveXnft}
                   onBridgeRequest={(params) => void handleXnftBridgeRequest(params)}
+                  onSubmitReview={unlocked && eoaAddress ? (p) => void handleSubmitReview(p) : undefined}
                 />
               )}
 
