@@ -32,8 +32,8 @@ import {
 import { validateAppSessionRequest } from "../core/app-scopes.ts";
 import { buildSwigSignTx } from "../core/swig.ts";
 import { PublicKey, TransactionInstruction, VersionedTransaction, type Keypair } from "@solana/web3.js";
-import { LP_ZAP_PROGRAM_ID, SWIG_PROGRAM_ID } from "../core/codec.ts";
-import { parseTransactionV1, V1_MAX_TX_BYTES, V1_VERSION_PREFIX, type V1Config } from "../core/txv1.ts";
+import { LP_ZAP_PROGRAM_ID, SOL_MINT, SWIG_PROGRAM_ID } from "../core/codec.ts";
+import { compileUnsignedTransactionV1, parseTransactionV1, V1_MAX_TX_BYTES, V1_VERSION_PREFIX, type V1Config } from "../core/txv1.ts";
 import { buildSwigAutoSaveAppendIxs, inferGrossWsolFromInnerIxs } from "../core/swig-autosave.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -88,6 +88,9 @@ interface DexPair {
   priceChange?: { m5?: number; h1?: number; h6?: number; h24?: number };
   liquidity?: { usd?: number };
   volume?: { h24?: number };
+  txns?: { h24?: { buys?: number; sells?: number } };
+  pairCreatedAt?: number;
+  url?: string;
   marketCap?: number;
   fdv?: number;
   info?: { imageUrl?: string };
@@ -217,8 +220,13 @@ async function fetchTokenIntel(mint?: string, symbol?: string): Promise<TokenInt
         liquidityUsd: typeof p.liquidity?.usd === "number" ? p.liquidity.usd : null,
         volume24h: typeof p.volume?.h24 === "number" ? p.volume.h24 : null,
         marketCap: typeof p.marketCap === "number" ? p.marketCap : typeof p.fdv === "number" ? p.fdv : null,
+        fdv: typeof p.fdv === "number" ? p.fdv : null,
+        buys24h: typeof p.txns?.h24?.buys === "number" ? p.txns.h24.buys : null,
+        sells24h: typeof p.txns?.h24?.sells === "number" ? p.txns.h24.sells : null,
+        pairCreatedAt: typeof p.pairCreatedAt === "number" ? p.pairCreatedAt : null,
         dexId: p.dexId ?? null,
         pairAddress: p.pairAddress ?? null,
+        dexScreenerUrl: safeHttps(p.url),
         tradeUrl: `https://jup.lping.fun/?inputMint=So11111111111111111111111111111111111111112&outputMint=${encodeURIComponent(addr)}`,
         solscanUrl: `https://solscan.io/token/${encodeURIComponent(addr)}`,
         chartPoints,
@@ -859,6 +867,109 @@ async function getBackgroundState(): Promise<PopupBackgroundState> {
   };
 }
 
+async function fetchQuickQuote(outputMint: string, amountLamports: string) {
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(outputMint) || !/^\d{4,14}$/.test(amountLamports)) {
+    return { ok: false, error: "Invalid quote params" };
+  }
+  if (outputMint === SOL_MINT) return { ok: false, error: "Choose a non-SOL token" };
+  try {
+    const q = (await fetch(
+      `https://lite-api.jup.ag/swap/v1/quote?inputMint=${SOL_MINT}&outputMint=${encodeURIComponent(outputMint)}&amount=${amountLamports}&slippageBps=150`,
+      { headers: { accept: "application/json" } },
+    ).then((r) => r.json())) as {
+      outAmount?: string;
+      priceImpactPct?: string;
+      routePlan?: Array<{ swapInfo?: { label?: string } }>;
+      error?: string;
+    };
+    if (!q?.outAmount) return { ok: false, error: q?.error || "No Jupiter route" };
+    return {
+      ok: true,
+      outAmount: q.outAmount,
+      priceImpactPct: q.priceImpactPct ? Number(q.priceImpactPct) : null,
+      route: q.routePlan?.map((r) => r.swapInfo?.label).filter(Boolean).slice(0, 2).join(" → ") || "JUP6",
+      quote: q,
+    };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Quote failed" };
+  }
+}
+
+async function handleQuickTrade(outputMint: string, amountLamports: string, inBps = 45) {
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(outputMint) || !/^\d{4,14}$/.test(amountLamports)) {
+    return { ok: false, error: "Invalid trade params" };
+  }
+  if (BigInt(amountLamports) > 50_000_000_000n) {
+    return { ok: false, error: "Quick trade capped at 50 SOL" };
+  }
+  const hasVault = await vault.exists();
+  if (!hasVault) return { ok: false, error: "Create or unlock Savings Wallet first" };
+  const preview = await vault.getPublicPreview();
+  const sm = await loadSignerMode();
+  const userPk =
+    sm.mode === "swig" && sm.swigWalletAddress
+      ? sm.swigWalletAddress
+      : vault.isUnlocked
+        ? vault.getActiveAccount().pubkey
+        : preview?.activePubkey;
+  if (!userPk) return { ok: false, error: "No active wallet — open Savings Wallet" };
+
+  const qRes = await fetchQuickQuote(outputMint, amountLamports);
+  if (!qRes.ok || !("quote" in qRes)) {
+    return { ok: false, error: qRes.error || "No route" };
+  }
+  const cfg = await loadWalletConfig(vaultStorage);
+  const si = (await fetch("https://lite-api.jup.ag/swap/v1/swap-instructions", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      quoteResponse: qRes.quote,
+      userPublicKey: userPk,
+      wrapAndUnwrapSol: true,
+    }),
+  }).then((r) => r.json())) as {
+    setupInstructions?: Array<{ programId: string; accounts: Array<{ pubkey: string; isSigner: boolean; isWritable: boolean }>; data: string }>;
+    swapInstruction?: { programId: string; accounts: Array<{ pubkey: string; isSigner: boolean; isWritable: boolean }>; data: string };
+    cleanupInstruction?: { programId: string; accounts: Array<{ pubkey: string; isSigner: boolean; isWritable: boolean }>; data: string };
+    error?: string;
+  };
+  if (!si?.swapInstruction) return { ok: false, error: si?.error || "Failed to build swap" };
+  const toRaw = (x: { programId: string; accounts: Array<{ pubkey: string; isSigner: boolean; isWritable: boolean }>; data: string }) => ({
+    programId: x.programId,
+    keys: x.accounts.map((a) => ({ address: a.pubkey, isSigner: a.isSigner, isWritable: a.isWritable })),
+    data: decodeBase64(x.data),
+  });
+  const ixs = [
+    ...(si.setupInstructions ?? []).map(toRaw),
+    toRaw(si.swapInstruction),
+    ...(si.cleanupInstruction ? [toRaw(si.cleanupInstruction)] : []),
+  ];
+  const bhResp = (await fetch(cfg.rpcUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getLatestBlockhash", params: [{ commitment: "confirmed" }] }),
+  }).then((r) => r.json())) as { result?: { value?: { blockhash?: string } } };
+  const blockhash = bhResp?.result?.value?.blockhash;
+  if (!blockhash) return { ok: false, error: "RPC blockhash unavailable" };
+
+  const compiled = compileUnsignedTransactionV1(userPk, blockhash, ixs, {
+    computeUnitLimit: 400_000,
+    loadedAccountsDataSizeLimit: 67_108_864,
+  });
+  const approvalId = makeApprovalId();
+  const origin = "https://quick-trade.solana";
+  const reply = await enqueueApproval({
+    id: approvalId,
+    kind: "signAndSendTransactionV1",
+    origin,
+    createdAt: Date.now(),
+    txsBase64: [encodeBase64(compiled.wireBytes)],
+  });
+  void inBps;
+  if (reply.ok) return { ok: true, result: reply.result };
+  return { ok: false, error: reply.error || "Rejected" };
+}
+
 async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
   await ensureSessionRestored();
   switch (msg.type) {
@@ -923,6 +1034,10 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
       return getBackgroundState();
     case "swig:tokenIntel":
       return fetchTokenIntel(msg.mint, msg.symbol);
+    case "swig:quickQuote":
+      return fetchQuickQuote(msg.outputMint, msg.amountLamports);
+    case "swig:quickTrade":
+      return handleQuickTrade(msg.outputMint, msg.amountLamports, msg.inBps);
     case "swig:clearAutoApprove": {
       const cfg = await loadWalletConfig(vaultStorage);
       if (msg.origin) {

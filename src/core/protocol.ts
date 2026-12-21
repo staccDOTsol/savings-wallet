@@ -91,6 +91,8 @@ export type PopupMessage =
   | { type: "swig:clearAutoApprove"; origin?: string }
   | { type: "swig:setCaLinks"; enabled: boolean }
   | { type: "swig:tokenIntel"; mint?: string; symbol?: string }
+  | { type: "swig:quickQuote"; outputMint: string; amountLamports: string }
+  | { type: "swig:quickTrade"; outputMint: string; amountLamports: string; inBps?: number }
   | { type: "swig:signAndSendWire"; wireBase64: string }
   | {
       type: "swig:setSignerMode";
@@ -131,8 +133,13 @@ export interface TokenIntelItem {
   liquidityUsd: number | null;
   volume24h: number | null;
   marketCap: number | null;
+  fdv: number | null;
+  buys24h: number | null;
+  sells24h: number | null;
+  pairCreatedAt: number | null;
   dexId: string | null;
   pairAddress: string | null;
+  dexScreenerUrl: string | null;
   tradeUrl: string;
   solscanUrl: string;
   chartPoints: number[];

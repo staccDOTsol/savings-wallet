@@ -85,6 +85,21 @@ function fmtPct(v: number | null | undefined): string {
   return `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`;
 }
 
+function fmtAge(createdAt: number | null | undefined): string {
+  if (!createdAt || !Number.isFinite(createdAt)) return "—";
+  const s = Math.max(0, Math.floor((Date.now() - createdAt) / 1000));
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}d`;
+}
+
+function fmtCompact(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
+  if (v >= 1e6) return `${(v / 1e6).toFixed(1)}M`;
+  if (v >= 1e3) return `${(v / 1e3).toFixed(1)}K`;
+  return String(Math.round(v));
+}
+
 function shortMint(m: string): string {
   return `${m.slice(0, 4)}…${m.slice(-4)}`;
 }
@@ -218,11 +233,23 @@ const POPOVER_CSS = `
 .match-right { text-align: right; font-variant-numeric: tabular-nums; }
 .match-p { font-size: 11px; font-weight: 600; color: #E8EEF6; }
 .match-m { font-size: 9.5px; color: #8A97A8; }
-.cta-row { display: flex; gap: 6px; margin-top: 9px; align-items: center; }
-.cta { flex: 1; display: inline-flex; align-items: center; justify-content: center; background: #A3E635; color: #091004; font-weight: 700; font-size: 12px; padding: 7px 10px; border-radius: 8px; text-decoration: none; }
+.cta-row { display: flex; gap: 5px; margin-top: 8px; align-items: center; }
+.cta { flex: 1; display: inline-flex; align-items: center; justify-content: center; background: #A3E635; color: #091004; font-weight: 700; font-size: 11.5px; padding: 7px 9px; border-radius: 8px; text-decoration: none; border: none; cursor: pointer; font-family: inherit; }
 .cta:hover { background: #BEF264; }
-.ext { display: inline-flex; align-items: center; justify-content: center; padding: 7px 8px; border-radius: 8px; border: 1px solid #263140; color: #9FB0C3; font-size: 11px; text-decoration: none; }
+.cta:disabled { opacity: 0.55; cursor: wait; }
+.ext { display: inline-flex; align-items: center; justify-content: center; padding: 6px 7px; border-radius: 8px; border: 1px solid #263140; color: #9FB0C3; font-size: 10.5px; text-decoration: none; }
 .ext:hover { color: #FFFFFF; border-color: #475569; }
+.dd-row { display: flex; gap: 4px; margin-top: 5px; flex-wrap: wrap; }
+.dd-pill { font-size: 9.5px; color: #B4C0CE; background: #101620; border: 1px solid #1E2836; border-radius: 5px; padding: 2px 5px; font-variant-numeric: tabular-nums; }
+.dd-pill.ok { color: #A3E635; border-color: #364E15; }
+.dd-pill.warn { color: #FBBF24; border-color: #5C4312; }
+.trade-box { margin-top: 8px; padding: 7px; background: #0E131B; border: 1px solid #1E2836; border-radius: 9px; }
+.amt-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.amt-btn { all: unset; text-align: center; cursor: pointer; font-size: 10px; font-weight: 600; padding: 4px 0; border-radius: 6px; border: 1px solid #263140; color: #9FB0C3; background: #101620; font-variant-numeric: tabular-nums; }
+.amt-btn.active, .amt-btn:hover { color: #A3E635; border-color: #6B9423; background: #141E11; }
+.q-line { font-size: 10px; color: #8A97A8; margin-top: 5px; display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
+.q-ok { color: #A3E635; }
+.q-err { color: #F87171; }
 .muted { font-size: 11px; color: #7C899A; padding: 8px 0; text-align: center; }
 `;
 
@@ -411,6 +438,25 @@ export function initCaLinkifier(): void {
     }
     card.appendChild(stats);
 
+    // Compact DD pills (zero tab switch)
+    const ddRow = el("div", "dd-row");
+    const liqRatio =
+      item.liquidityUsd && item.marketCap && item.marketCap > 0
+        ? (item.liquidityUsd / item.marketCap) * 100
+        : null;
+    ddRow.appendChild(el("span", "dd-pill", `Age ${fmtAge(item.pairCreatedAt)}`));
+    if (liqRatio !== null) {
+      ddRow.appendChild(
+        el("span", `dd-pill ${liqRatio >= 5 ? "ok" : "warn"}`, `Liq/MC ${liqRatio.toFixed(1)}%`),
+      );
+    }
+    if (item.buys24h !== null || item.sells24h !== null) {
+      ddRow.appendChild(
+        el("span", "dd-pill", `24h ${fmtCompact(item.buys24h)}B/${fmtCompact(item.sells24h)}S`),
+      );
+    }
+    card.appendChild(ddRow);
+
     // Multiple likely matches when hovering/clicking a $CASHTAG
     if (data.items.length > 1) {
       const list = el("div", "matches");
@@ -445,13 +491,126 @@ export function initCaLinkifier(): void {
       card.appendChild(list);
     }
 
-    // Primary CTA
+    // Inline in-tab Quick Swap & Lock (0 tab switch — opens Savings Wallet approval popup over current tab!)
+    if (item.mint !== SOL_MINT) {
+      const tradeBox = el("div", "trade-box");
+      const PRESETS: Array<[string, string]> = [
+        ["0.01", "10000000"],
+        ["0.05", "50000000"],
+        ["0.1", "100000000"],
+        ["0.25", "250000000"],
+      ];
+      let selLamports = PRESETS[0][1];
+      let selLabel = PRESETS[0][0];
+      const amtRow = el("div", "amt-row");
+      const qLine = el("div", "q-line");
+      const qLeft = el("span", "", "Quoting route…");
+      const qRight = el("span", "q-ok", "0.45% lock");
+      qLine.appendChild(qLeft);
+      qLine.appendChild(qRight);
+      const swapBtn = el("button", "cta", `Swap ${selLabel} SOL → $${item.symbol}`);
+      swapBtn.type = "button";
+      swapBtn.style.width = "100%";
+      swapBtn.style.marginTop = "6px";
+
+      const refreshQuote = () => {
+        qLeft.textContent = "Quoting…";
+        qLeft.className = "";
+        try {
+          extApi.runtime.sendMessage(
+            { type: "swig:quickQuote", outputMint: item.mint, amountLamports: selLamports },
+            (resp: { ok?: boolean; route?: string; priceImpactPct?: number | null; error?: string } | undefined) => {
+              if (extApi.runtime.lastError || !resp?.ok) {
+                qLeft.textContent = resp?.error || "Route unavailable";
+                qLeft.className = "q-err";
+                return;
+              }
+              const imp = typeof resp.priceImpactPct === "number" ? ` · ${(resp.priceImpactPct * 100).toFixed(2)}% imp` : "";
+              qLeft.textContent = `${resp.route || "JUP6"}${imp}`;
+              qLeft.className = "q-ok";
+            },
+          );
+        } catch {
+          qLeft.textContent = "Quote offline";
+        }
+      };
+
+      const btns: HTMLButtonElement[] = [];
+      for (const [lbl, lam] of PRESETS) {
+        const b = el("button", `amt-btn${lam === selLamports ? " active" : ""}`, `${lbl} SOL`);
+        b.type = "button";
+        b.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          pinned = true;
+          selLamports = lam;
+          selLabel = lbl;
+          btns.forEach((x) => x.classList.remove("active"));
+          b.classList.add("active");
+          swapBtn.textContent = `Swap ${selLabel} SOL → $${item.symbol}`;
+          refreshQuote();
+        });
+        btns.push(b);
+        amtRow.appendChild(b);
+      }
+
+      swapBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        pinned = true;
+        swapBtn.disabled = true;
+        swapBtn.textContent = "Opening Savings Wallet…";
+        try {
+          extApi.runtime.sendMessage(
+            { type: "swig:quickTrade", outputMint: item.mint, amountLamports: selLamports, inBps: 45 },
+            (resp: { ok?: boolean; result?: { signature?: string; slot?: number; solscanUrl?: string }; error?: string } | undefined) => {
+              swapBtn.disabled = false;
+              const sig = resp?.result?.signature;
+              if (resp?.ok && sig) {
+                swapBtn.textContent = `Confirmed ✓ ${shortMint(sig)}`;
+                qLeft.textContent = resp.result?.slot ? `Slot ${resp.result.slot.toLocaleString()}` : "On-chain";
+                qLeft.className = "q-ok";
+                const link = el("a", "ext", "Solscan ↗");
+                link.href = resp.result?.solscanUrl || `https://solscan.io/tx/${sig}`;
+                link.target = "_blank";
+                link.rel = "noopener noreferrer";
+                qRight.textContent = "";
+                qRight.appendChild(link);
+              } else {
+                swapBtn.textContent = `Retry ${selLabel} SOL → $${item.symbol}`;
+                qLeft.textContent = resp?.error || "Rejected";
+                qLeft.className = "q-err";
+              }
+            },
+          );
+        } catch {
+          swapBtn.disabled = false;
+          swapBtn.textContent = `Swap ${selLabel} SOL → $${item.symbol}`;
+        }
+      });
+
+      tradeBox.appendChild(amtRow);
+      tradeBox.appendChild(qLine);
+      tradeBox.appendChild(swapBtn);
+      card.appendChild(tradeBox);
+      refreshQuote();
+    }
+
+    // Secondary links (no tab switch forced)
     const ctaRow = el("div", "cta-row");
-    const cta = el("a", "cta", `Trade $${item.symbol} →`);
-    cta.href = item.tradeUrl;
-    cta.target = "_blank";
-    cta.rel = "noopener noreferrer";
-    ctaRow.appendChild(cta);
+    const jupLink = el("a", "ext", "Full UI ↗");
+    jupLink.href = item.tradeUrl;
+    jupLink.target = "_blank";
+    jupLink.rel = "noopener noreferrer";
+    jupLink.style.flex = "1";
+    ctaRow.appendChild(jupLink);
+    if (isSafeHttpsUrl(item.dexScreenerUrl)) {
+      const dexLink = el("a", "ext", "Dex ↗");
+      dexLink.href = item.dexScreenerUrl;
+      dexLink.target = "_blank";
+      dexLink.rel = "noopener noreferrer";
+      ctaRow.appendChild(dexLink);
+    }
     const solscan = el("a", "ext", "Scan ↗");
     solscan.href = item.solscanUrl;
     solscan.target = "_blank";
