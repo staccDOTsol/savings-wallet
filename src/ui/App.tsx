@@ -597,6 +597,18 @@ export function App({ mode }: AppProps) {
     void refreshPolicyState(eoaAddress);
   }, [unlocked, eoaAddress, refreshPolicyState]);
 
+  useEffect(() => {
+    if (mode !== "popup" || !unlocked) return;
+    const rootRole = swigState.roles.find((r) => r.isRoot) ?? swigState.roles[0];
+    void sendPopupMsg({
+      type: "swig:setSignerMode",
+      mode: activeMode === "swig" && swigState.deployed && swigState.walletAddress ? "swig" : "eoa",
+      swigAddress: swigState.deployed ? swigState.pda : null,
+      swigWalletAddress: swigState.deployed ? swigState.walletAddress : null,
+      roleId: rootRole?.roleId ?? 0,
+    });
+  }, [mode, unlocked, activeMode, swigState.deployed, swigState.pda, swigState.walletAddress, swigState.roles]);
+
   const ensureSwigDeployed = useCallback(
     async (ownerAddr: string, kp: Keypair) => {
       if (!matrix.engines.swig || !ownerAddr) return;

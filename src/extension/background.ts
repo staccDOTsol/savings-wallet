@@ -28,6 +28,10 @@ import {
   simulateTx,
 } from "../core/tx-engine.ts";
 import { validateAppSessionRequest } from "../core/app-scopes.ts";
+import { buildSwigSignTx } from "../core/swig.ts";
+import { PublicKey, TransactionInstruction, VersionedTransaction } from "@solana/web3.js";
+import { SWIG_PROGRAM_ID } from "../core/codec.ts";
+import { parseTransactionV1, V1_VERSION_PREFIX } from "../core/txv1.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const extApi: typeof chrome = (globalThis as any).browser ?? (globalThis as any).chrome;
@@ -41,15 +45,153 @@ interface PendingEntry {
   windowId?: number;
 }
 
+const SESSION_UNLOCK_KEY = "swig_session_unlock_v1";
+const SIGNER_MODE_KEY = "swig_lping_signer_mode_v1";
+
+interface SignerModeState {
+  mode: "swig" | "eoa";
+  swigAddress?: string | null;
+  swigWalletAddress?: string | null;
+  roleId?: number;
+}
+
 const pendingApprovals = new Map<string, PendingEntry>();
 let autoLockTimer: ReturnType<typeof setTimeout> | null = null;
 let autoLockMinutes = 15;
+
+// In-memory MV3 session storage (survives 30s service worker idle sleep, wiped on browser close & lock).
+async function persistSessionUnlock(password: string): Promise<void> {
+  try {
+    await extApi.storage?.session?.set?.({
+      [SESSION_UNLOCK_KEY]: { password, unlockedAt: Date.now() },
+    });
+  } catch {
+    // ignore on environments without storage.session
+  }
+}
+
+async function clearSessionUnlock(): Promise<void> {
+  try {
+    await extApi.storage?.session?.remove?.([SESSION_UNLOCK_KEY]);
+  } catch {
+    // ignore
+  }
+}
+
+async function ensureSessionRestored(): Promise<boolean> {
+  if (vault.isUnlocked) return true;
+  try {
+    const res = await extApi.storage?.session?.get?.([SESSION_UNLOCK_KEY]);
+    const rec = res?.[SESSION_UNLOCK_KEY] as { password?: string; unlockedAt?: number } | undefined;
+    if (!rec?.password || !rec.unlockedAt) return false;
+    const cfg = await loadWalletConfig(vaultStorage);
+    const maxAgeMs = Math.max(1, Math.min(120, cfg.autoLockMinutes)) * 60_000;
+    if (Date.now() - rec.unlockedAt > maxAgeMs) {
+      await clearSessionUnlock();
+      return false;
+    }
+    await vault.unlock(rec.password);
+    await resetAutoLock();
+    return vault.isUnlocked;
+  } catch {
+    return false;
+  }
+}
+
+async function loadSignerMode(): Promise<SignerModeState> {
+  try {
+    const res = await extApi.storage.local.get([SIGNER_MODE_KEY]);
+    const v = res?.[SIGNER_MODE_KEY] as Partial<SignerModeState> | undefined;
+    if (v?.mode === "swig" || v?.mode === "eoa") {
+      return {
+        mode: v.mode,
+        swigAddress: v.swigAddress ?? null,
+        swigWalletAddress: v.swigWalletAddress ?? null,
+        roleId: typeof v.roleId === "number" ? v.roleId : 0,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { mode: "eoa" };
+}
+
+async function maybeWrapWithSwigSignV2(
+  rawWire: Uint8Array,
+  payerPubkey: string,
+  rpcUrl: string,
+): Promise<Uint8Array> {
+  const sm = await loadSignerMode();
+  if (sm.mode !== "swig" || !sm.swigAddress || !sm.swigWalletAddress) return rawWire;
+  const innerIxs: TransactionInstruction[] = [];
+  let alreadySwig = false;
+  let targetsSwigWallet = false;
+
+  if (rawWire[0] === V1_VERSION_PREFIX) {
+    const p = parseTransactionV1(rawWire);
+    alreadySwig = p.programIds.includes(SWIG_PROGRAM_ID);
+    targetsSwigWallet = p.staticAddresses.includes(sm.swigWalletAddress);
+    if (alreadySwig || !targetsSwigWallet) return rawWire;
+    for (const ix of p.instructions) {
+      const pid = p.staticAddresses[ix.programIdIndex];
+      if (!pid || pid === "ComputeBudget111111111111111111111111111111") continue;
+      innerIxs.push(
+        new TransactionInstruction({
+          programId: new PublicKey(pid),
+          keys: ix.accountIndices.map((idx) => ({
+            pubkey: new PublicKey(p.staticAddresses[idx]),
+            isSigner: p.signerPubkeys.includes(p.staticAddresses[idx]) && p.staticAddresses[idx] === sm.swigWalletAddress,
+            isWritable: true,
+          })),
+          data: Buffer.from(ix.data),
+        }),
+      );
+    }
+  } else {
+    const vtx = VersionedTransaction.deserialize(rawWire);
+    const msg = vtx.message;
+    const keys = msg.staticAccountKeys.map((k) => k.toBase58());
+    alreadySwig = keys.includes(SWIG_PROGRAM_ID);
+    targetsSwigWallet = keys.includes(sm.swigWalletAddress);
+    if (alreadySwig || !targetsSwigWallet) return rawWire;
+    const lookups = "addressTableLookups" in msg ? msg.addressTableLookups : [];
+    if (lookups.length > 0) return rawWire; // ALT-compressed dApp swaps stay untouched unless expanded
+    for (const ix of msg.compiledInstructions) {
+      const pid = keys[ix.programIdIndex];
+      if (!pid || pid === "ComputeBudget111111111111111111111111111111") continue;
+      innerIxs.push(
+        new TransactionInstruction({
+          programId: new PublicKey(pid),
+          keys: ix.accountKeyIndexes.map((idx) => ({
+            pubkey: new PublicKey(keys[idx]),
+            isSigner: idx < msg.header.numRequiredSignatures && keys[idx] === sm.swigWalletAddress,
+            isWritable: msg.isAccountWritable(idx),
+          })),
+          data: Buffer.from(ix.data),
+        }),
+      );
+    }
+  }
+
+  if (innerIxs.length === 0) return rawWire;
+  const wrapped = await buildSwigSignTx({
+    swigAddress: sm.swigAddress,
+    payer: payerPubkey,
+    roleId: sm.roleId ?? 0,
+    innerInstructions: innerIxs,
+    rpcUrl,
+    format: rawWire[0] === V1_VERSION_PREFIX ? "v1" : "v0",
+  });
+  const sim = await simulateTx(wrapped.wireBytes, { rpcUrl, swigAddress: sm.swigAddress });
+  return sim.ok ? wrapped.wireBytes : rawWire;
+}
 
 async function resetAutoLock(): Promise<void> {
   if (autoLockTimer) clearTimeout(autoLockTimer);
   if (!vault.isUnlocked) return;
   autoLockTimer = setTimeout(() => {
     vault.lock();
+    void clearSessionUnlock();
   }, autoLockMinutes * 60_000);
 }
 
@@ -123,15 +265,21 @@ function enqueueApproval(approval: PendingApproval): Promise<BridgeResponse> {
 
 async function executeApprovedAction(approval: PendingApproval): Promise<unknown> {
   const cfg = await loadWalletConfig(vaultStorage);
+  await ensureSessionRestored();
   if (!vault.isUnlocked) {
     throw new Error("Vault is locked — unlock Savings Wallet before approving");
   }
   await resetAutoLock();
   const active = vault.getActiveAccount();
+  const signerMode = await loadSignerMode();
 
   if (approval.kind === "connect") {
     await addConnectedOrigin(approval.origin);
-    return { publicKey: active.pubkey, swigAddress: active.swigAddress ?? null };
+    const connectPk =
+      signerMode.mode === "swig" && signerMode.swigWalletAddress
+        ? signerMode.swigWalletAddress
+        : active.pubkey;
+    return { publicKey: connectPk, swigAddress: signerMode.swigAddress ?? active.swigAddress ?? null };
   }
 
   if (approval.kind === "requestAppSession") {
@@ -167,7 +315,8 @@ async function executeApprovedAction(approval: PendingApproval): Promise<unknown
   ) {
     const signed: string[] = [];
     for (const raw of txs) {
-      const s = await signWireTransaction(raw, keypair);
+      const target = await maybeWrapWithSwigSignV2(raw, active.pubkey, cfg.rpcUrl);
+      const s = await signWireTransaction(target, keypair);
       signed.push(encodeBase64(s));
     }
     if (approval.kind === "signTransactionV1") {
@@ -177,7 +326,8 @@ async function executeApprovedAction(approval: PendingApproval): Promise<unknown
   }
 
   if (approval.kind === "signAndSendTransaction" || approval.kind === "signAndSendTransactionV1") {
-    const signed = await signWireTransaction(txs[0], keypair);
+    const target = await maybeWrapWithSwigSignV2(txs[0], active.pubkey, cfg.rpcUrl);
+    const signed = await signWireTransaction(target, keypair);
     const sent = await sendAndConfirmWire(signed, cfg.rpcUrl);
     return { signature: sent.signature, slot: sent.slot };
   }
@@ -189,6 +339,8 @@ async function handleBridgeRequest(origin: string, req: BridgeRequest): Promise<
   if (!origin || !/^https?:\/\//i.test(origin)) {
     return makeReply(req.id, false, undefined, "Invalid sender origin");
   }
+
+  await ensureSessionRestored();
 
   if (req.method === "getStatus") {
     const hasVault = await vault.exists();
@@ -210,9 +362,14 @@ async function handleBridgeRequest(origin: string, req: BridgeRequest): Promise<
   if (req.method === "connect") {
     const origins = await getConnectedOrigins();
     if (origins.includes(origin) && vault.isUnlocked) {
+      const sm = await loadSignerMode();
+      const connectPk =
+        sm.mode === "swig" && sm.swigWalletAddress
+          ? sm.swigWalletAddress
+          : vault.getActiveAccount().pubkey;
       return makeReply(req.id, true, {
-        publicKey: vault.getActiveAccount().pubkey,
-        swigAddress: vault.getActiveAccount().swigAddress ?? null,
+        publicKey: connectPk,
+        swigAddress: sm.swigAddress ?? vault.getActiveAccount().swigAddress ?? null,
       });
     }
     if (req.params?.onlyIfTrusted) {
@@ -326,16 +483,29 @@ async function getBackgroundState(): Promise<PopupBackgroundState> {
 }
 
 async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
+  await ensureSessionRestored();
   switch (msg.type) {
     case "swig:getState":
       return getBackgroundState();
     case "swig:unlock":
       await vault.unlock(msg.password);
+      await persistSessionUnlock(msg.password);
       await resetAutoLock();
       return getBackgroundState();
     case "swig:lock":
       vault.lock();
+      await clearSessionUnlock();
       if (autoLockTimer) clearTimeout(autoLockTimer);
+      return getBackgroundState();
+    case "swig:setSignerMode":
+      await extApi.storage.local.set({
+        [SIGNER_MODE_KEY]: {
+          mode: msg.mode,
+          swigAddress: msg.swigAddress ?? null,
+          swigWalletAddress: msg.swigWalletAddress ?? null,
+          roleId: typeof msg.roleId === "number" ? msg.roleId : 0,
+        } satisfies SignerModeState,
+      });
       return getBackgroundState();
     case "swig:vaultUpdated":
       // Vault modified by popup UI — clear stale memory if locked

@@ -88,6 +88,13 @@ export type PopupMessage =
     }
   | { type: "swig:clearAutoApprove"; origin?: string }
   | { type: "swig:signAndSendWire"; wireBase64: string }
+  | {
+      type: "swig:setSignerMode";
+      mode: "swig" | "eoa";
+      swigAddress?: string | null;
+      swigWalletAddress?: string | null;
+      roleId?: number;
+    }
   | { type: "swig:vaultUpdated" };
 
 export interface PopupBackgroundState {

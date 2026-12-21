@@ -49,30 +49,48 @@ window.addEventListener("message", (event: MessageEvent) => {
   if (!data || data.channel !== EXT_BRIDGE_CHANNEL || data.direction !== "page-to-ext") return;
   if (typeof data.id !== "string" || !data.id || !ALLOWED_METHODS.has(data.method)) return;
 
-  extApi.runtime.sendMessage(
-    {
-      type: "swig:bridge",
-      origin: window.location.origin,
-      request: data,
-    },
-    (resp: BridgeResponse | undefined) => {
-      const lastErr = extApi.runtime.lastError;
-      const reply: BridgeResponse = lastErr
-        ? {
-            channel: EXT_BRIDGE_CHANNEL,
-            direction: "ext-to-page",
-            id: data.id,
-            ok: false,
-            error: lastErr.message || "Extension background unreachable",
-          }
-        : resp ?? {
-            channel: EXT_BRIDGE_CHANNEL,
-            direction: "ext-to-page",
-            id: data.id,
-            ok: false,
-            error: "Empty extension response",
-          };
-      window.postMessage(reply, window.location.origin);
-    },
-  );
+  try {
+    extApi.runtime.sendMessage(
+      {
+        type: "swig:bridge",
+        origin: window.location.origin,
+        request: data,
+      },
+      (resp: BridgeResponse | undefined) => {
+        const lastErr = extApi.runtime.lastError;
+        const reply: BridgeResponse = lastErr
+          ? {
+              channel: EXT_BRIDGE_CHANNEL,
+              direction: "ext-to-page",
+              id: data.id,
+              ok: false,
+              error: /invalidated/i.test(lastErr.message ?? "")
+                ? "Savings Wallet reloaded — refresh this tab (⌘R)"
+                : lastErr.message || "Extension background unreachable",
+            }
+          : resp ?? {
+              channel: EXT_BRIDGE_CHANNEL,
+              direction: "ext-to-page",
+              id: data.id,
+              ok: false,
+              error: "Empty extension response",
+            };
+        window.postMessage(reply, window.location.origin);
+      },
+    );
+  } catch (err) {
+    window.postMessage(
+      {
+        channel: EXT_BRIDGE_CHANNEL,
+        direction: "ext-to-page",
+        id: data.id,
+        ok: false,
+        error:
+          err instanceof Error && /invalidated/i.test(err.message)
+            ? "Savings Wallet reloaded — refresh this tab (⌘R)"
+            : "Extension context unreachable — refresh this tab",
+      } satisfies BridgeResponse,
+      window.location.origin,
+    );
+  }
 });
