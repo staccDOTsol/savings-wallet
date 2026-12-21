@@ -7,7 +7,6 @@
 //   - public/swig-lping-wallet-{chrome-brave-mv3,firefox-mv3,mv3}.zip (+ copied to dist-pwa/)
 
 import { build } from "esbuild";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -137,6 +136,111 @@ function makeBaseManifest() {
       extension_pages: "script-src 'self'; object-src 'self'; frame-src https:;",
     },
   };
+}
+
+function collectFiles(rootDir, shouldExclude, relPrefix = "", out = []) {
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+    const abs = path.join(rootDir, entry.name);
+    if (shouldExclude?.(rel, entry.isDirectory())) continue;
+    if (entry.isDirectory()) collectFiles(abs, shouldExclude, rel, out);
+    else if (entry.isFile()) out.push({ rel, abs });
+  }
+  return out;
+}
+
+// Pure-Node deterministic ZIP writer (no external `zip` binary required).
+function writeZip(rootDir, outPath, shouldExclude) {
+  const files = collectFiles(rootDir, shouldExclude).sort((a, b) =>
+    a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0,
+  );
+  // Fixed DOS timestamp: 2026-01-01 00:00:00
+  const DOS_TIME = 0x0000;
+  const DOS_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1;
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const file of files) {
+    const nameBuf = Buffer.from(file.rel, "utf8");
+    const raw = fs.readFileSync(file.abs);
+    const deflated = zlib.deflateRawSync(raw, { level: 9 });
+    const useDeflate = deflated.length < raw.length;
+    const payload = useDeflate ? deflated : raw;
+    const method = useDeflate ? 8 : 0;
+    const crc = crc32(raw);
+
+    const local = Buffer.alloc(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4); // version needed
+    local.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
+    local.writeUInt16LE(method, 8);
+    local.writeUInt16LE(DOS_TIME, 10);
+    local.writeUInt16LE(DOS_DATE, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(payload.length, 18);
+    local.writeUInt32LE(raw.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    nameBuf.copy(local, 30);
+    localParts.push(local, payload);
+
+    const central = Buffer.alloc(46 + nameBuf.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(0x0314, 4); // version made by: Unix, 2.0
+    central.writeUInt16LE(20, 6); // version needed
+    central.writeUInt16LE(0x0800, 8); // UTF-8 filename flag
+    central.writeUInt16LE(method, 10);
+    central.writeUInt16LE(DOS_TIME, 12);
+    central.writeUInt16LE(DOS_DATE, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(payload.length, 20);
+    central.writeUInt32LE(raw.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE((0o100644 << 16) >>> 0, 38);
+    central.writeUInt32LE(offset, 42);
+    nameBuf.copy(central, 46);
+    centralParts.push(central);
+
+    offset += local.length + payload.length;
+  }
+
+  const centralSize = centralParts.reduce((s, b) => s + b.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(centralSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  fs.writeFileSync(outPath, Buffer.concat([...localParts, ...centralParts, eocd]));
+}
+
+const EXCLUDED_SOURCE_DIRS = new Set([
+  "node_modules",
+  "dist-pwa",
+  "dist-ext",
+  "dist-ext-chrome",
+  "dist-ext-firefox",
+  "dist-worker",
+  ".wrangler",
+  ".git",
+  "store-assets",
+]);
+
+function shouldExcludeSource(rel, isDir) {
+  const base = path.posix.basename(rel);
+  if (isDir && EXCLUDED_SOURCE_DIRS.has(rel)) return true;
+  if (base === ".DS_Store" || base.startsWith(".env") || base.endsWith(".log")) return true;
+  if (!isDir && /^public\/[^/]+\.zip$/i.test(rel)) return true;
+  return false;
 }
 
 function copyDirRecursive(src, dest) {
@@ -313,34 +417,14 @@ async function main() {
   const aliasZip = path.join(PUBLIC_DIR, "swig-lping-wallet-mv3.zip");
   for (const z of [chromeZip, firefoxZip, aliasZip]) fs.rmSync(z, { force: true });
 
-  execFileSync("zip", ["-rq", chromeZip, "."], { cwd: DIST_CHROME });
-  execFileSync("zip", ["-rq", firefoxZip, "."], { cwd: DIST_FIREFOX });
+  writeZip(DIST_CHROME, chromeZip);
+  writeZip(DIST_FIREFOX, firefoxZip);
   fs.copyFileSync(chromeZip, aliasZip);
 
-  // Emit clean reproducible source archive for Mozilla AMO review (excludes node_modules, dist*, zips)
+  // Emit clean reproducible source archive for Mozilla AMO review (excludes node_modules, dist*, zips, secrets)
   const sourceZip = path.join(PUBLIC_DIR, "swig-lping-wallet-source.zip");
   fs.rmSync(sourceZip, { force: true });
-  execFileSync(
-    "zip",
-    [
-      "-rq",
-      sourceZip,
-      ".",
-      "-x",
-      "node_modules/*",
-      "dist-pwa/*",
-      "dist-ext/*",
-      "dist-ext-chrome/*",
-      "dist-ext-firefox/*",
-      "dist-worker/*",
-      ".wrangler/*",
-      ".git/*",
-      "store-assets/*",
-      "public/*.zip",
-      "*.DS_Store",
-    ],
-    { cwd: ROOT },
-  );
+  writeZip(ROOT, sourceZip, shouldExcludeSource);
 
   if (fs.existsSync(DIST_PWA)) {
     fs.copyFileSync(chromeZip, path.join(DIST_PWA, "swig-lping-wallet-chrome-brave-mv3.zip"));

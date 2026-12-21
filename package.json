@@ -1,6 +1,6 @@
 {
   "name": "swig-lping-wallet",
-  "version": "1.0.0",
+  "version": "1.0.24",
   "private": true,
   "type": "module",
   "description": "Swig Wallet (lping Edition) — non-custodial Solana smart wallet powered by Swig (swigypWH…), native SIMD-0385 TransactionV1 (0x81), MV3 extension, PWA, and agent CLI.",

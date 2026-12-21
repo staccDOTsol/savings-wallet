@@ -62,7 +62,7 @@ Both browser extension packages are **store-validated** from one shared `src/ext
 
 ## Reproducible Build Instructions (for AMO Reviewers)
 ```bash
-npm ci
+npm ci --ignore-scripts
 npm run build:popup
 node scripts/build-ext.mjs
 # Outputs:
@@ -72,7 +72,9 @@ node scripts/build-ext.mjs
 #   public/swig-lping-wallet-firefox-mv3.zip
 #   public/swig-lping-wallet-source.zip
 ```
-Verified on Node `v26.15.1` / npm `11.21.3` (works on Node `>=20`).
+- `.npmrc` sets `ignore-scripts=true` so plain `npm ci` also skips optional native compilation (`jayson` -> `utf-8-validate` via `node-gyp-build`, which is unused in browser bundles and fails when `make` is absent). `esbuild` runs using its prebuilt optional platform binary.
+- `scripts/build-ext.mjs` uses a built-in pure-Node deterministic ZIP writer (no external `zip` binary needed).
+- Verified in a clean Ubuntu `24.04` (ARM64) container with Node `24.14.0` and npm `11.9.0` (no `make`, no `zip`).
 
 ## 1-Command Upload / Signing (once credentials are set)
 **Firefox (AMO unlisted or listed):**
