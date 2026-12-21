@@ -2,6 +2,7 @@
 // Uses `extApi` shim (`browser ?? chrome`), keeps decrypted vault ONLY in memory with auto-lock timer,
 // queues approvals (`popup.html?approval=<id>`), validates origin + replay + app-scopes.ts!
 
+import "../core/buffer-polyfill.ts";
 import {
   EXT_BRIDGE_CHANNEL,
   EXT_STORAGE_CONNECTED_ORIGINS_KEY,
