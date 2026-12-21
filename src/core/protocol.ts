@@ -89,6 +89,8 @@ export type PopupMessage =
       maxLamportsPerTx?: string;
     }
   | { type: "swig:clearAutoApprove"; origin?: string }
+  | { type: "swig:setCaLinks"; enabled: boolean }
+  | { type: "swig:tokenIntel"; mint?: string; symbol?: string }
   | { type: "swig:signAndSendWire"; wireBase64: string }
   | {
       type: "swig:setSignerMode";
@@ -113,4 +115,34 @@ export interface PopupBackgroundState {
   autoApproveOrigins: Record<string, AutoApproveRule>;
   signerMode?: "swig" | "eoa";
   swigWalletAddress?: string | null;
+  caLinksEnabled?: boolean;
+}
+
+export interface TokenIntelItem {
+  mint: string;
+  symbol: string;
+  name: string;
+  logoUrl: string | null;
+  priceUsd: number | null;
+  change5m: number | null;
+  change1h: number | null;
+  change6h: number | null;
+  change24h: number | null;
+  liquidityUsd: number | null;
+  volume24h: number | null;
+  marketCap: number | null;
+  dexId: string | null;
+  pairAddress: string | null;
+  tradeUrl: string;
+  solscanUrl: string;
+  chartPoints: number[];
+  chartSource: "gecko-24h" | "deltas" | "none";
+}
+
+export interface TokenIntelResponse {
+  ok: boolean;
+  query: string;
+  kind: "mint" | "symbol";
+  items: TokenIntelItem[];
+  error?: string;
 }

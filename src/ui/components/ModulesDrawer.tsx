@@ -6,6 +6,8 @@ interface ModulesDrawerProps {
   activeCount: number;
   rpcUrl: string;
   autoApprove?: AutoApproveState;
+  caLinksEnabled?: boolean;
+  onToggleCaLinks?: (enabled: boolean) => void;
   onToggleEngine: (key: keyof EnginesConfig) => void;
   onToggleModule: (key: keyof ModulesConfig) => void;
   onToggleGlobalAutoApprove?: (enabled: boolean) => void;
@@ -34,6 +36,8 @@ export function ModulesDrawer({
   activeCount,
   rpcUrl,
   autoApprove,
+  caLinksEnabled = true,
+  onToggleCaLinks,
   onToggleEngine,
   onToggleModule,
   onToggleGlobalAutoApprove,
@@ -105,6 +109,26 @@ export function ModulesDrawer({
           );
         })}
       </div>
+
+      {onToggleCaLinks && (
+        <div className="sw-field" style={{ gap: 6 }}>
+          <span className="sw-section-kicker">Browser Overlay</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={caLinksEnabled}
+            className={`sw-toggle-tile ${caLinksEnabled ? "sw-toggle-tile--on" : ""}`}
+            style={{ width: "100%" }}
+            onClick={() => onToggleCaLinks(!caLinksEnabled)}
+          >
+            <span className="sw-toggle-meta">
+              <span className="sw-toggle-name">CA Links & Hover Charts</span>
+              <span className="sw-toggle-sub">Hyperlink CAs + override X $tags → jup.lping.fun</span>
+            </span>
+            <span className={`sw-switch ${caLinksEnabled ? "sw-switch--on" : ""}`} aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {onRpcChange && (
         <label className="sw-field">

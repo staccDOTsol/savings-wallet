@@ -3,6 +3,7 @@
 // Strictly verifies event.source === window AND event.origin === window.location.origin.
 
 import { EXT_BRIDGE_CHANNEL, type BridgeRequest, type BridgeResponse } from "../core/protocol.ts";
+import { initCaLinkifier } from "./ca-linkifier.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const extApi: typeof chrome = (globalThis as any).browser ?? (globalThis as any).chrome;
@@ -40,6 +41,8 @@ if (document.documentElement) {
 } else {
   document.addEventListener("DOMContentLoaded", injectInpageScript, { once: true });
 }
+
+initCaLinkifier();
 
 window.addEventListener("message", (event: MessageEvent) => {
   // Reject cross-frame, cross-origin, and spoofed extension messages

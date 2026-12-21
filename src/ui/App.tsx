@@ -315,6 +315,7 @@ export function App({ mode }: AppProps) {
   const [extLocked, setExtLocked] = useState(false);
   const [extSignerMode, setExtSignerMode] = useState<"swig" | "eoa">("eoa");
   const [extSwigWallet, setExtSwigWallet] = useState<string | null>(null);
+  const [caLinksEnabled, setCaLinksEnabled] = useState(true);
   const [confirmedTx, setConfirmedTx] = useState<{
     signature: string;
     slot?: number;
@@ -508,6 +509,7 @@ export function App({ mode }: AppProps) {
           if (typeof st.unlocked === "boolean") setExtLocked(!st.unlocked);
           if (st.signerMode === "swig" || st.signerMode === "eoa") setExtSignerMode(st.signerMode);
           setExtSwigWallet(st.swigWalletAddress ?? null);
+          if (typeof st.caLinksEnabled === "boolean") setCaLinksEnabled(st.caLinksEnabled);
         }
       });
       void sendPopupMsg<({ ok?: boolean; approval?: PendingApproval | null } & Partial<PendingApproval>)>({
@@ -1399,6 +1401,15 @@ export function App({ mode }: AppProps) {
               activeCount={activeCount}
               rpcUrl={rpcUrl}
               autoApprove={autoApproveHook.state}
+              caLinksEnabled={caLinksEnabled}
+              onToggleCaLinks={
+                mode === "popup"
+                  ? (enabled) => {
+                      setCaLinksEnabled(enabled);
+                      void sendPopupMsg({ type: "swig:setCaLinks", enabled });
+                    }
+                  : undefined
+              }
               onToggleEngine={toggleEngine}
               onToggleModule={toggleModule}
               onToggleGlobalAutoApprove={(en) => autoApproveHook.setGlobalAutoApprove(en)}

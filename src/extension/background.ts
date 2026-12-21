@@ -12,6 +12,8 @@ import {
   type PendingApproval,
   type PopupBackgroundState,
   type PopupMessage,
+  type TokenIntelItem,
+  type TokenIntelResponse,
 } from "../core/protocol.ts";
 import { EncryptedVault, createChromeStorage } from "../core/vault.ts";
 import {
@@ -56,6 +58,193 @@ class RetryableApprovalError extends Error {
 
 const SESSION_UNLOCK_KEY = "swig_session_unlock_v1";
 const SIGNER_MODE_KEY = "swig_lping_signer_mode_v1";
+const CA_LINKS_STORAGE_KEY = "swig_lping_ca_links_v1";
+const CANONICAL_SYMBOL_MINTS: Record<string, string> = {
+  SOL: "So11111111111111111111111111111111111111112",
+  WSOL: "So11111111111111111111111111111111111111112",
+  USDC: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  USDT: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+  TOROSOL: "Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt",
+  WIRE: "CafNJDCEJ1cBZzAt6gboYezTmW6RLE4bJr6NrVWopump",
+};
+const tokenIntelCache = new Map<string, { ts: number; data: TokenIntelResponse }>();
+const recentDirectBroadcasts = new Map<string, { ts: number; sig: string }>();
+
+async function loadCaLinksEnabled(): Promise<boolean> {
+  try {
+    const res = await extApi.storage.local.get([CA_LINKS_STORAGE_KEY]);
+    return res?.[CA_LINKS_STORAGE_KEY] !== false;
+  } catch {
+    return true;
+  }
+}
+
+interface DexPair {
+  chainId?: string;
+  dexId?: string;
+  pairAddress?: string;
+  baseToken?: { address?: string; symbol?: string; name?: string };
+  priceUsd?: string;
+  priceChange?: { m5?: number; h1?: number; h6?: number; h24?: number };
+  liquidity?: { usd?: number };
+  volume?: { h24?: number };
+  marketCap?: number;
+  fdv?: number;
+  info?: { imageUrl?: string };
+}
+
+function safeHttps(u: unknown): string | null {
+  if (typeof u !== "string" || !u) return null;
+  try {
+    return new URL(u).protocol === "https:" ? u : null;
+  } catch {
+    return null;
+  }
+}
+
+function synthDeltaPoints(p: number | null, ch?: DexPair["priceChange"]): number[] {
+  if (!p || !Number.isFinite(p) || p <= 0 || !ch) return [];
+  const back = (pct: number | undefined) =>
+    pct !== undefined && Number.isFinite(pct) && pct > -99 ? p / (1 + pct / 100) : null;
+  const pts = [back(ch.h24), back(ch.h6), back(ch.h1), back(ch.m5), p].filter(
+    (x): x is number => x !== null && Number.isFinite(x) && x > 0,
+  );
+  return pts.length >= 2 ? pts : [];
+}
+
+async function fetchGeckoOhlcv(pairAddress: string | null): Promise<number[]> {
+  if (!pairAddress || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(pairAddress)) return [];
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 2200);
+  try {
+    const res = await fetch(
+      `https://api.geckoterminal.com/api/v2/networks/solana/pools/${pairAddress}/ohlcv/hour?limit=24`,
+      { signal: ctrl.signal, headers: { accept: "application/json" } },
+    );
+    if (!res.ok) return [];
+    const j = (await res.json()) as { data?: { attributes?: { ohlcv_list?: number[][] } } };
+    const list = j?.data?.attributes?.ohlcv_list;
+    if (!Array.isArray(list) || list.length < 2) return [];
+    return [...list]
+      .reverse()
+      .map((row) => Number(row?.[4]))
+      .filter((x) => Number.isFinite(x) && x > 0);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchTokenIntel(mint?: string, symbol?: string): Promise<TokenIntelResponse> {
+  const cleanMint = mint?.trim() ?? "";
+  const cleanSym = symbol?.trim().toUpperCase().replace(/^\$/, "") ?? "";
+  const isMint = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(cleanMint);
+  const isSym = /^[A-Z0-9_]{1,16}$/.test(cleanSym);
+  if (!isMint && !isSym) {
+    return { ok: false, query: cleanMint || cleanSym, kind: isMint ? "mint" : "symbol", items: [], error: "Invalid token query" };
+  }
+  const cacheKey = isMint ? `m:${cleanMint}` : `s:${cleanSym}`;
+  const cached = tokenIntelCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < 30_000) return cached.data;
+
+  try {
+    const urls: string[] = [];
+    if (isMint) {
+      urls.push(`https://api.dexscreener.com/latest/dex/tokens/${encodeURIComponent(cleanMint)}`);
+    } else {
+      const canonical = CANONICAL_SYMBOL_MINTS[cleanSym];
+      if (canonical) {
+        urls.push(`https://api.dexscreener.com/latest/dex/tokens/${encodeURIComponent(canonical)}`);
+      }
+      urls.push(`https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(cleanSym)}`);
+    }
+
+    const resps = await Promise.all(
+      urls.map((u) => fetch(u, { headers: { accept: "application/json" } }).then((r) => (r.ok ? r.json() : { pairs: [] })).catch(() => ({ pairs: [] }))),
+    );
+    const allPairs: DexPair[] = [];
+    for (const r of resps) {
+      const ps = (r as { pairs?: DexPair[] })?.pairs;
+      if (Array.isArray(ps)) allPairs.push(...ps);
+    }
+
+    // Filter Solana pairs & keep highest-liquidity pair per unique mint
+    const byMint = new Map<string, DexPair>();
+    for (const p of allPairs) {
+      if (p.chainId !== "solana" || !p.baseToken?.address) continue;
+      if (isMint && p.baseToken.address !== cleanMint) continue;
+      const addr = p.baseToken.address;
+      const liq = Number(p.liquidity?.usd ?? 0);
+      const prev = byMint.get(addr);
+      if (!prev || liq > Number(prev.liquidity?.usd ?? 0)) byMint.set(addr, p);
+    }
+
+    const canonicalMint = isSym ? CANONICAL_SYMBOL_MINTS[cleanSym] : cleanMint;
+    const sorted = Array.from(byMint.values()).sort((a, b) => {
+      if (canonicalMint) {
+        const aC = a.baseToken?.address === canonicalMint ? 1 : 0;
+        const bC = b.baseToken?.address === canonicalMint ? 1 : 0;
+        if (aC !== bC) return bC - aC;
+      }
+      if (isSym) {
+        const aExact = (a.baseToken?.symbol ?? "").toUpperCase() === cleanSym ? 1 : 0;
+        const bExact = (b.baseToken?.symbol ?? "").toUpperCase() === cleanSym ? 1 : 0;
+        if (aExact !== bExact) return bExact - aExact;
+      }
+      return Number(b.liquidity?.usd ?? 0) - Number(a.liquidity?.usd ?? 0);
+    });
+
+    const picked = sorted.slice(0, isMint ? 1 : 4);
+    const primaryOhlcv = picked[0] ? await fetchGeckoOhlcv(picked[0].pairAddress ?? null) : [];
+    const items: TokenIntelItem[] = picked.map((p, idx) => {
+      const addr = p.baseToken!.address!;
+      const price = p.priceUsd !== undefined ? Number(p.priceUsd) : null;
+      const priceNum = price !== null && Number.isFinite(price) ? price : null;
+      const deltaPts = synthDeltaPoints(priceNum, p.priceChange);
+      const useGecko = idx === 0 && primaryOhlcv.length >= 2;
+      const chartPoints = useGecko ? primaryOhlcv : deltaPts;
+      return {
+        mint: addr,
+        symbol: (p.baseToken?.symbol ?? "SPL").slice(0, 14),
+        name: (p.baseToken?.name ?? "Solana Token").slice(0, 32),
+        logoUrl: safeHttps(p.info?.imageUrl),
+        priceUsd: priceNum,
+        change5m: typeof p.priceChange?.m5 === "number" ? p.priceChange.m5 : null,
+        change1h: typeof p.priceChange?.h1 === "number" ? p.priceChange.h1 : null,
+        change6h: typeof p.priceChange?.h6 === "number" ? p.priceChange.h6 : null,
+        change24h: typeof p.priceChange?.h24 === "number" ? p.priceChange.h24 : null,
+        liquidityUsd: typeof p.liquidity?.usd === "number" ? p.liquidity.usd : null,
+        volume24h: typeof p.volume?.h24 === "number" ? p.volume.h24 : null,
+        marketCap: typeof p.marketCap === "number" ? p.marketCap : typeof p.fdv === "number" ? p.fdv : null,
+        dexId: p.dexId ?? null,
+        pairAddress: p.pairAddress ?? null,
+        tradeUrl: `https://jup.lping.fun/?inputMint=So11111111111111111111111111111111111111112&outputMint=${encodeURIComponent(addr)}`,
+        solscanUrl: `https://solscan.io/token/${encodeURIComponent(addr)}`,
+        chartPoints,
+        chartSource: useGecko ? "gecko-24h" : deltaPts.length >= 2 ? "deltas" : "none",
+      };
+    });
+
+    const out: TokenIntelResponse = {
+      ok: items.length > 0,
+      query: isMint ? cleanMint : cleanSym,
+      kind: isMint ? "mint" : "symbol",
+      items,
+      ...(items.length === 0 ? { error: "No live Solana liquidity found" } : {}),
+    };
+    tokenIntelCache.set(cacheKey, { ts: Date.now(), data: out });
+    return out;
+  } catch (e) {
+    return {
+      ok: false,
+      query: isMint ? cleanMint : cleanSym,
+      kind: isMint ? "mint" : "symbol",
+      items: [],
+      error: e instanceof Error ? e.message : "Lookup failed",
+    };
+  }
+}
 
 interface SignerModeState {
   mode: "swig" | "eoa";
@@ -567,6 +756,21 @@ async function handleBridgeRequest(origin: string, req: BridgeRequest): Promise<
     return makeReply(req.id, false, undefined, "Origin not connected — call connect() first");
   }
 
+  // Stop Jupiter Ultra auto-retry loops immediately after a direct Swig broadcast confirmed on-chain!
+  const recent = recentDirectBroadcasts.get(origin);
+  if (
+    recent &&
+    Date.now() - recent.ts < 8_000 &&
+    (req.method === "signTransaction" || req.method === "signTransactionV1" || req.method === "signAllTransactions")
+  ) {
+    return makeReply(
+      req.id,
+      false,
+      undefined,
+      `User rejected the request. (Swig already confirmed: https://solscan.io/tx/${recent.sig})`,
+    );
+  }
+
   const kind = req.method as ApprovalKind;
   const approval: PendingApproval = {
     id: makeApprovalId(),
@@ -636,6 +840,7 @@ async function getBackgroundState(): Promise<PopupBackgroundState> {
   autoLockMinutes = cfg.autoLockMinutes;
   const origins = await getConnectedOrigins();
   const sm = await loadSignerMode();
+  const caLinksEnabled = await loadCaLinksEnabled();
   return {
     hasVault,
     unlocked: vault.isUnlocked,
@@ -650,6 +855,7 @@ async function getBackgroundState(): Promise<PopupBackgroundState> {
     autoApproveOrigins: cfg.autoApproveOrigins,
     signerMode: sm.mode,
     swigWalletAddress: sm.swigWalletAddress ?? null,
+    caLinksEnabled,
   };
 }
 
@@ -712,6 +918,11 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
       await saveWalletConfig(cfg, vaultStorage);
       return getBackgroundState();
     }
+    case "swig:setCaLinks":
+      await extApi.storage.local.set({ [CA_LINKS_STORAGE_KEY]: Boolean(msg.enabled) });
+      return getBackgroundState();
+    case "swig:tokenIntel":
+      return fetchTokenIntel(msg.mint, msg.symbol);
     case "swig:clearAutoApprove": {
       const cfg = await loadWalletConfig(vaultStorage);
       if (msg.origin) {
@@ -770,13 +981,14 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
         markApprovalResolved(msg.id);
         const rObj = result as { directBroadcast?: boolean; signature?: string; solscanUrl?: string } | null;
         if (rObj?.directBroadcast && rObj.signature) {
-          // Tell the dApp honestly that Swig already executed & confirmed the tx so it doesn't reject or retry!
+          recentDirectBroadcasts.set(entry.approval.origin, { ts: Date.now(), sig: rObj.signature });
+          // Use Wallet Standard rejection phrasing so dApps (jup.ag Ultra) stop retrying immediately!
           entry.resolve(
             makeReply(
               msg.id,
               false,
               undefined,
-              `Swig signV2 confirmed on-chain: ${rObj.solscanUrl ?? `https://solscan.io/tx/${rObj.signature}`}`,
+              `User rejected the request. (Swig signV2 already confirmed on-chain: ${rObj.solscanUrl ?? `https://solscan.io/tx/${rObj.signature}`})`,
             ),
           );
           return { ok: true, result };
