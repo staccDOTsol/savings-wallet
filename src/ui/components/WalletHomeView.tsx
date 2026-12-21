@@ -190,7 +190,25 @@ export function WalletHomeView({
         <div className="sw-list">
           <div className="sw-row">
             <div className="sw-row-left">
-              <span className="sw-avatar">SOL</span>
+              <span
+                className="sw-avatar"
+                style={portfolio.solLogoUrl ? { padding: 0, overflow: "hidden" } : undefined}
+              >
+                {portfolio.solLogoUrl ? (
+                  <img
+                    src={portfolio.solLogoUrl}
+                    alt="SOL"
+                    width={28}
+                    height={28}
+                    style={{ width: "100%", height: "100%", objectFit: "cover", borderRadius: "50%" }}
+                    onError={(e) => {
+                      e.currentTarget.style.display = "none";
+                    }}
+                  />
+                ) : (
+                  "SOL"
+                )}
+              </span>
               <div className="sw-row-meta">
                 <span className="sw-row-title">Solana</span>
                 <span className="sw-row-sub">

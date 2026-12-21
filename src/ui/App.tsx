@@ -36,7 +36,9 @@ import {
   type SimulationResult,
 } from "../core/tx-engine.ts";
 import { decodeBase64, encodeBase64 } from "../core/codec.ts";
-import type { PendingApproval, PopupMessage } from "../core/protocol.ts";
+import { buildAllDomainsRegisterTx, type AllDomainsQuote } from "../core/alldomains.ts";
+import { detectMintInitFromWire } from "../core/mint-detect.ts";
+import type { PendingApproval, PopupBackgroundState, PopupMessage } from "../core/protocol.ts";
 import { useModulesMatrix } from "./hooks/useModulesMatrix.ts";
 import { useAutoApprove } from "./hooks/useAutoApprove.ts";
 import { useTorConfig } from "./hooks/useTorConfig.ts";
@@ -306,6 +308,7 @@ export function App({ mode }: AppProps) {
 
   const [approval, setApproval] = useState<ApprovalRequest | null>(null);
   const [extApprovalId, setExtApprovalId] = useState<string | null>(null);
+  const [extLocked, setExtLocked] = useState(false);
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [approvalError, setApprovalError] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<{ kind: "accent" | "danger"; text: string } | null>(null);
@@ -389,6 +392,7 @@ export function App({ mode }: AppProps) {
       try {
         const wire = decodeBase64(txB64);
         const summary = decodeTxSummary(wire);
+        const mintInit = detectMintInitFromWire(wire);
         const sim = matrix.modules.txSim
           ? await simulateTx(wire, {
               rpcUrl: effectiveRpc,
@@ -425,6 +429,7 @@ export function App({ mode }: AppProps) {
           activeRoleLabel: activeMode === "swig" && swigState.deployed ? "Swig PDA role" : "Direct EOA signer",
           simulation: sim ? mapSimResult(sim, eoaAddress || summary.feePayer) : null,
           autoSave,
+          mintInit,
           createdAt: pending.createdAt,
         });
         setExtApprovalId(pending.id);
@@ -481,6 +486,11 @@ export function App({ mode }: AppProps) {
     })();
 
     if (pendingApprovalParam) {
+      void sendPopupMsg<PopupBackgroundState>({ type: "swig:getState" }).then((st) => {
+        if (alive && st && typeof st.unlocked === "boolean") {
+          setExtLocked(!st.unlocked);
+        }
+      });
       void sendPopupMsg<({ ok?: boolean; approval?: PendingApproval | null } & Partial<PendingApproval>)>({
         type: "swig:getApproval",
         id: pendingApprovalParam,
@@ -682,6 +692,7 @@ export function App({ mode }: AppProps) {
 
   const previewWire = async (wire: Uint8Array, origin: string, rentLamports = 0, extraNote?: string) => {
     const summary = decodeTxSummary(wire);
+    const mintInit = detectMintInitFromWire(wire);
     const sim = matrix.modules.txSim
       ? await simulateTx(wire, {
           rpcUrl: effectiveRpc,
@@ -727,6 +738,7 @@ export function App({ mode }: AppProps) {
       activeRoleLabel: activeMode === "swig" && swigState.deployed ? "Swig PDA role" : "Direct EOA signer",
       simulation: previewSim,
       autoSave,
+      mintInit,
       createdAt: Date.now(),
     });
   };
@@ -985,19 +997,48 @@ export function App({ mode }: AppProps) {
     [unlocked, eoaAddress, swigState.deployed, swigState.pda],
   );
 
-  const handleApprove = async (opts?: { enableOriginAutoApprove?: boolean }) => {
+  const handleApprove = async (opts?: {
+    enableOriginAutoApprove?: boolean;
+    unlockPassword?: string;
+    registerDomainQuote?: AllDomainsQuote | null;
+  }) => {
     if (!approval) return;
     setApprovalBusy(true);
     setApprovalError(null);
     try {
       if (extApprovalId) {
-        const resp = await sendPopupMsg<{ ok?: boolean; error?: string }>({
+        let buyerPk = eoaAddress;
+        if (opts?.unlockPassword) {
+          const st = await sendPopupMsg<PopupBackgroundState & { ok?: boolean; error?: string }>({
+            type: "swig:unlock",
+            password: opts.unlockPassword,
+          });
+          if (!st?.unlocked) {
+            throw new Error(st?.error ?? "Incorrect vault password");
+          }
+          setExtLocked(false);
+          if (st.activePubkey) buyerPk = st.activePubkey;
+        }
+        const resp = await sendPopupMsg<{ ok?: boolean; locked?: boolean; error?: string }>({
           type: "swig:resolveApproval",
           id: extApprovalId,
           approved: true,
           ...(opts?.enableOriginAutoApprove ? { enableAutoApprove: true } : {}),
         });
-        if (!resp?.ok) throw new Error(resp?.error ?? "Background worker rejected approval");
+        if (!resp?.ok) {
+          if (resp?.locked) setExtLocked(true);
+          throw new Error(resp?.error ?? "Background worker rejected approval");
+        }
+        if (opts?.registerDomainQuote && buyerPk) {
+          const built = await buildAllDomainsRegisterTx(opts.registerDomainQuote, buyerPk, effectiveRpc, true);
+          const regResp = await sendPopupMsg<{ ok?: boolean; signature?: string; error?: string }>({
+            type: "swig:signAndSendWire",
+            wireBase64: encodeBase64(built.wireBytes),
+          });
+          if (!regResp?.ok) {
+            throw new Error(`Approved tx, but domain register failed: ${regResp?.error ?? "unknown error"}`);
+          }
+        }
         window.close();
         return;
       }
@@ -1014,6 +1055,13 @@ export function App({ mode }: AppProps) {
       const kp = vaultRef.current!.getActiveKeypair();
       const signedWire = await signWireTransaction(decodeBase64(approval.wireBase64), kp);
       const result = await sendAndConfirmWire(signedWire, effectiveRpc);
+      let regNote = "";
+      if (opts?.registerDomainQuote) {
+        const built = await buildAllDomainsRegisterTx(opts.registerDomainQuote, eoaAddress, effectiveRpc, true);
+        const signedReg = await signWireTransaction(built.wireBytes, kp);
+        const regSent = await sendAndConfirmWire(signedReg, effectiveRpc);
+        regNote = ` + ${opts.registerDomainQuote.domain} (${shortAddr(regSent.signature, 6, 4)})`;
+      }
       const xnftReply = pendingXnftReplyRef.current;
       pendingXnftReplyRef.current = null;
       xnftReply?.(true, {
@@ -1022,7 +1070,7 @@ export function App({ mode }: AppProps) {
       });
       setStatusBanner({
         kind: "accent",
-        text: `Confirmed (${result.slot}): ${shortAddr(result.signature, 8, 6)}`,
+        text: `Confirmed (${result.slot}): ${shortAddr(result.signature, 8, 6)}${regNote}`,
       });
       setApproval(null);
       setTab("home");
@@ -1032,6 +1080,27 @@ export function App({ mode }: AppProps) {
       setApprovalError(err instanceof Error ? err.message : "Failed to sign & broadcast transaction");
     } finally {
       setApprovalBusy(false);
+    }
+  };
+
+  const handleRegisterDomain = async (quote: AllDomainsQuote) => {
+    if (!unlocked || !eoaAddress) {
+      setStatusBanner({ kind: "danger", text: "Unlock Savings Wallet to register domains." });
+      return;
+    }
+    try {
+      const built = await buildAllDomainsRegisterTx(quote, eoaAddress, effectiveRpc, true);
+      await previewWire(
+        built.wireBytes,
+        `AllDomains · ${quote.domain}`,
+        0,
+        `${quote.priceUi} + ${quote.rakeUi} ${quote.mintSymbol} (10% 70/10/10/10)`,
+      );
+    } catch (err) {
+      setStatusBanner({
+        kind: "danger",
+        text: err instanceof Error ? err.message : "Failed to build domain registration tx",
+      });
     }
   };
 
@@ -1110,7 +1179,9 @@ export function App({ mode }: AppProps) {
               request={approval}
               txSimEnabled={matrix.modules.txSim}
               autoSaveEnabled={matrix.modules.autoSave}
+              rpcUrl={effectiveRpc}
               readOnly={watchOnly}
+              extLocked={Boolean(extApprovalId && extLocked)}
               originAutoApproved={autoApproveHook.isOriginAllowed(approval.origin)}
               onToggleAutoSave={(next) => {
                 if (next !== matrix.modules.autoSave) toggleModule("autoSave");
@@ -1166,7 +1237,7 @@ export function App({ mode }: AppProps) {
                   style={{ height: 40, fontSize: 11, padding: "0 10px" }}
                   onClick={() => setXnftOuijaOpen((v) => !v)}
                 >
-                  .stacc · Tor
+                  Domains · Tor
                 </button>
               </div>
               {xnftOuijaOpen && (
@@ -1262,6 +1333,7 @@ export function App({ mode }: AppProps) {
                   tor={torHook.tor}
                   onToggleTor={torHook.setEnabled}
                   onToggleTor2web={torHook.setTor2webFallback}
+                  onRegisterDomain={(q) => void handleRegisterDomain(q)}
                 />
                 </>
               )}

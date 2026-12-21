@@ -11,6 +11,29 @@ interface TopBarProps {
   onResetBrand?: () => void;
 }
 
+function DockGlyph({ docked }: { docked: boolean }) {
+  return (
+    <svg
+      width={13}
+      height={13}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      {docked ? (
+        <path d="M14 4v16M9 12h2M11 12l-2-2M11 12l-2 2" />
+      ) : (
+        <path d="M15 4v16M7 12h5M12 12l-2-2M12 12l-2 2" />
+      )}
+    </svg>
+  );
+}
+
 export function TopBar({
   mode,
   unlocked,
@@ -19,6 +42,57 @@ export function TopBar({
   onLock,
   onResetBrand,
 }: TopBarProps) {
+  const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+  const isSidePanel = params?.get("view") === "sidepanel";
+  const isApproval = Boolean(params?.get("approval"));
+
+  const handleToggleDock = async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const extApi: any = (globalThis as any).browser ?? (globalThis as any).chrome;
+    if (!extApi?.runtime?.getURL) return;
+    try {
+      if (isSidePanel) {
+        await extApi.windows?.create?.({
+          url: extApi.runtime.getURL("popup.html"),
+          type: "popup",
+          width: 410,
+          height: 660,
+          focused: true,
+        });
+        if (extApi.sidebarAction?.close) {
+          await extApi.sidebarAction.close();
+        } else {
+          window.close();
+        }
+      } else {
+        if (extApi.sidePanel?.open) {
+          const curWin = await extApi.windows?.getCurrent?.();
+          if (curWin?.id !== undefined) {
+            await extApi.sidePanel.open({ windowId: curWin.id });
+            window.close();
+            return;
+          }
+        }
+        if (extApi.sidebarAction?.open) {
+          await extApi.sidebarAction.open();
+          window.close();
+          return;
+        }
+        // Fallback: open pop-out resizable standalone window
+        await extApi.windows?.create?.({
+          url: extApi.runtime.getURL("popup.html?view=sidepanel"),
+          type: "popup",
+          width: 400,
+          height: 760,
+          focused: true,
+        });
+        window.close();
+      }
+    } catch {
+      // ignore if browser blocks programmatic panel switch
+    }
+  };
+
   return (
     <header className={`sw-top ${mode === "popup" ? "sw-top--popup" : ""}`}>
       <button
@@ -52,6 +126,17 @@ export function TopBar({
       )}
 
       <div className="sw-top-right">
+        {mode === "popup" && !isApproval && (
+          <button
+            type="button"
+            className={`sw-icon-btn ${isSidePanel ? "sw-icon-btn--active" : ""}`}
+            onClick={() => void handleToggleDock()}
+            title={isSidePanel ? "Undock to popup window" : "Dock to sidebar"}
+            aria-label={isSidePanel ? "Undock to popup window" : "Dock to sidebar"}
+          >
+            <DockGlyph docked={isSidePanel} />
+          </button>
+        )}
         <button
           type="button"
           className={`sw-icon-btn ${modulesOpen ? "sw-icon-btn--active" : ""}`}

@@ -271,9 +271,10 @@ const ZERO_32 = new Uint8Array(32);
 export async function resolveDomainToOnion(
   raw: string,
   rpcUrl: string = DEFAULT_RPC_URL,
+  defaultTld: string = DEFAULT_OUIJA_TLD,
 ): Promise<OuijaResolution> {
   const trimmed = raw.trim();
-  if (!trimmed) throw new Error("Enter a .stacc name, .sol domain, Solana pubkey, or .onion address");
+  if (!trimmed) throw new Error("Enter a domain (.stacc default, .bonk, .sol, etc.), Solana pubkey, or .onion address");
 
   // 1. Direct base58 Solana pubkey
   if (isValidPubkey(trimmed)) {
@@ -297,8 +298,8 @@ export async function resolveDomainToOnion(
     };
   }
 
-  // 3. Domain normalization (.stacc default!)
-  const domain = normalizeDomain(trimmed, DEFAULT_OUIJA_TLD);
+  // 3. Domain normalization (user's default TLD, defaults to .stacc)
+  const domain = normalizeDomain(trimmed, defaultTld);
   const parts = domain.split(".");
   if (parts.length < 2) throw new Error(`Invalid domain "${domain}"`);
   const tld = parts[parts.length - 1];

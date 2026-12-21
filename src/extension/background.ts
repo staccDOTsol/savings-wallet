@@ -386,12 +386,21 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
       if (!entry) {
         return { ok: false, error: "Approval not found or already resolved (replay blocked)" };
       }
-      // Delete immediately BEFORE async signing to block double-submit/replay attacks!
-      pendingApprovals.delete(msg.id);
       if (!msg.approved) {
+        pendingApprovals.delete(msg.id);
         entry.resolve(makeReply(msg.id, false, undefined, msg.error || "Rejected by user"));
         return { ok: true };
       }
+      // Keep approval pending if vault is locked so popup can unlock & retry in place!
+      if (!vault.isUnlocked) {
+        return {
+          ok: false,
+          locked: true,
+          error: "Vault is locked — enter password below to unlock & approve",
+        };
+      }
+      // Delete immediately BEFORE async signing to block double-submit/replay attacks!
+      pendingApprovals.delete(msg.id);
       try {
         if (msg.enableAutoApprove && entry.approval.origin) {
           const cfg = await loadWalletConfig(vaultStorage);
@@ -410,6 +419,17 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
         entry.resolve(makeReply(msg.id, false, undefined, errMsg));
         return { ok: false, error: errMsg };
       }
+    }
+    case "swig:signAndSendWire": {
+      if (!vault.isUnlocked) {
+        return { ok: false, locked: true, error: "Vault is locked — unlock before signing" };
+      }
+      const cfg = await loadWalletConfig(vaultStorage);
+      const kp = vault.getActiveKeypair();
+      const signed = await signWireTransaction(decodeBase64(msg.wireBase64), kp);
+      const sent = await sendAndConfirmWire(signed, cfg.rpcUrl);
+      await resetAutoLock();
+      return { ok: true, signature: sent.signature, slot: sent.slot };
     }
     default:
       throw new Error("Unknown popup message");

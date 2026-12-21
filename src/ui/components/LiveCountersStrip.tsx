@@ -88,13 +88,15 @@ export function LiveCountersStrip({ walletAddress, apiBase = "" }: LiveCountersS
       : data
     : null;
 
-  const isNeg = (active?.totalEarnedUsd ?? 0) < 0;
+  const realizedUsd = active ? active.yieldedUsd + active.paidUsd : 0;
+  const upnlUsd = active?.upnlUsd ?? 0;
+  const isUpnlNeg = upnlUsd < 0;
 
   return (
     <section className="sw-counters-grid" aria-label="Realtime savings counters">
       <div className="sw-counter-tile">
         <div className="sw-counter-kicker">
-          <span>Saved Forever</span>
+          <span>Locked Forever</span>
           {hasWalletLocks ? (
             <button
               type="button"
@@ -111,7 +113,7 @@ export function LiveCountersStrip({ walletAddress, apiBase = "" }: LiveCountersS
               {preferGlobal ? "Global" : "Mine"}
             </button>
           ) : (
-            <span className="sw-live-dot">Live</span>
+            <span className="sw-live-dot">Sunk</span>
           )}
         </div>
         <div className="sw-counter-val tnum">
@@ -119,29 +121,42 @@ export function LiveCountersStrip({ walletAddress, apiBase = "" }: LiveCountersS
         </div>
         <div className="sw-counter-sub tnum">
           {active
-            ? `${active.lockCount} ${active.lockCount === 1 ? "lock" : "locks"} · spot ${fmtUsdPrecise(active.savedLiveUsd)}`
-            : "Dollarized at lock"}
+            ? `${active.lockCount} ${active.lockCount === 1 ? "lock" : "locks"} · spot ${fmtUsdSub(active.savedLiveUsd)}`
+            : "Sunk LP principal"}
         </div>
       </div>
 
       <div className="sw-counter-tile">
         <div className="sw-counter-kicker">
-          <span>Earned · uPnL</span>
+          <span>Earned</span>
+          <span className="sw-live-dot">Live</span>
+        </div>
+        <div className="sw-counter-val tnum sw-counter-val--pos">
+          {active ? fmtSignedUsd(realizedUsd) : "$—"}
+        </div>
+        <div className="sw-counter-sub tnum">
+          {active
+            ? `Yield ${fmtUsdSub(active.yieldedUsd)} · Paid ${fmtUsdSub(active.paidUsd)}`
+            : "Realized fees"}
+        </div>
+      </div>
+
+      <div className="sw-counter-tile">
+        <div className="sw-counter-kicker">
+          <span>uPnL</span>
           <span className="sw-live-dot">Live</span>
         </div>
         <div
           className={`sw-counter-val tnum ${
-            active ? (isNeg ? "sw-counter-val--neg" : "sw-counter-val--pos") : ""
+            active ? (isUpnlNeg ? "sw-counter-val--neg" : "sw-counter-val--pos") : ""
           }`}
         >
-          {active
-            ? `${fmtSignedUsd(active.totalEarnedUsd)} (${fmtSignedPct(active.totalEarnedPct)})`
-            : "$—"}
+          {active ? `${fmtSignedUsd(upnlUsd)}` : "$—"}
         </div>
         <div className="sw-counter-sub tnum">
           {active
-            ? `Yield ${fmtUsdSub(active.yieldedUsd)} · Paid ${fmtUsdSub(active.paidUsd)} · uPnL ${fmtUsdSub(active.upnlUsd)}`
-            : "Yield + Paid + uPnL"}
+            ? `${fmtSignedPct(active.upnlPct)} · Net ${fmtSignedUsd(active.totalEarnedUsd)}`
+            : "Unrealized on lock"}
         </div>
       </div>
     </section>

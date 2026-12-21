@@ -30,6 +30,13 @@ import {
 } from "./codec.ts";
 import { compileUnsignedTransactionV1, parseTransactionV1 } from "./txv1.ts";
 import {
+  computeInKindRakeSplit,
+  deriveAllDomainsPdas,
+  normalizeTld,
+  sanitizeDomainLabel,
+} from "./alldomains.ts";
+import { detectMintInitFromWire } from "./mint-detect.ts";
+import {
   decodeTxSummary,
   detectTxVersion,
   signEd25519Bytes,
@@ -568,5 +575,70 @@ describe("ouija (FIPS 202 SHA3-256 base58 <-> Tor v3 .onion + .stacc normalizati
     const r2 = await resolveDomainToOnion(CANONICAL_ONION);
     assert.equal(r2.source, "direct-onion");
     assert.equal(r2.owner, CANONICAL_PK);
+  });
+});
+
+describe("alldomains (10% in-kind rake 70/10/10/10 + PDAs) and mint-init introspection", () => {
+  it("computes exact 10% in-kind rake split (80% 331n+TWAB, 10% house2, 10% house3)", () => {
+    const s = computeInKindRakeSplit(600_000_000n);
+    assert.equal(s.rakeAtomic, 60_000_000n);
+    assert.equal(s.rakeHouse2Atomic, 6_000_000n);
+    assert.equal(s.rakeHouse3Atomic, 6_000_000n);
+    assert.equal(s.rake331nAndTwabAtomic, 48_000_000n);
+    assert.equal(s.rakeHouse2Atomic + s.rakeHouse3Atomic + s.rake331nAndTwabAtomic, s.rakeAtomic);
+    assert.equal(s.totalAtomic, 660_000_000n);
+  });
+
+  it("matches exact mainnet sol.stacc PDAs and normalizes labels/TLDs", () => {
+    assert.equal(normalizeTld(".BONK"), "bonk");
+    assert.equal(normalizeTld(""), "stacc");
+    assert.equal(sanitizeDomainLabel("My Cool Token!"), "my-cool-token");
+    const parentBytes = new PublicKey("1NbGpdqBtKGusAKtUv1U7k6dpmoojMpz9sqQwjrzo6g").toBytes();
+    const pdas = deriveAllDomainsPdas("sol", "stacc", parentBytes);
+    assert.equal(pdas.tldHouse, "738c185137h23fBnyMXK5cKz1qgvcjCuB2pvxPkRdCXZ");
+    assert.equal(pdas.namePda, "BEqLRP7igQDKwjgYiasNMEVz65R3MVv3YdNeyZBdfwGp");
+    assert.equal(pdas.revPda, "HaKDjLtcibmAJqMYdRXKRX3kNuMpn7Uy6ztrcbCuW4tY");
+  });
+
+  it("detects SPL InitializeMint2 and ignores plain SOL transfer", () => {
+    const payer = Keypair.generate();
+    const mint = Keypair.generate();
+    const bh = "11111111111111111111111111111111";
+
+    const plainWire = new VersionedTransaction(
+      new TransactionMessage({
+        payerKey: payer.publicKey,
+        recentBlockhash: bh,
+        instructions: [
+          SystemProgram.transfer({
+            fromPubkey: payer.publicKey,
+            toPubkey: mint.publicKey,
+            lamports: 1_000,
+          }),
+        ],
+      }).compileToV0Message(),
+    ).serialize();
+    assert.equal(detectMintInitFromWire(plainWire).isMintInit, false);
+
+    const initData = Buffer.alloc(35);
+    initData[0] = 20; // InitializeMint2
+    initData[1] = 9; // decimals
+    payer.publicKey.toBuffer().copy(initData, 2);
+    const mintWire = new VersionedTransaction(
+      new TransactionMessage({
+        payerKey: payer.publicKey,
+        recentBlockhash: bh,
+        instructions: [
+          {
+            programId: new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"),
+            keys: [{ pubkey: mint.publicKey, isSigner: false, isWritable: true }],
+            data: initData,
+          },
+        ],
+      }).compileToV0Message(),
+    ).serialize();
+    const det = detectMintInitFromWire(mintWire);
+    assert.equal(det.isMintInit, true);
+    assert.deepEqual(det.mints, [mint.publicKey.toBase58()]);
   });
 });

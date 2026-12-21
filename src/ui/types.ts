@@ -54,6 +54,7 @@ export interface TokenBalanceRow {
 export interface WalletPortfolio {
   address: string;
   solBalance: number;
+  solLogoUrl?: string | null;
   solPriceUsd: number | null;
   solUsd: number | null;
   totalUsd: number | null;
@@ -160,6 +161,13 @@ export interface ApprovalRequest {
   activeRoleLabel?: string;
   simulation: SimulationPreview | null;
   autoSave?: AutoSavePreview | null;
+  mintInit?: {
+    isMintInit: boolean;
+    mints: string[];
+    programs: string[];
+    suggestedLabel: string | null;
+    reason: string | null;
+  } | null;
   createdAt: number;
   onLabel?: string;
 }

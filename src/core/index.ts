@@ -9,4 +9,6 @@ export * from "./swig.ts";
 export * from "./app-scopes.ts";
 export * from "./auto-save.ts";
 export * from "./ouija.ts";
+export * from "./alldomains.ts";
+export * from "./mint-detect.ts";
 export * from "./protocol.ts";

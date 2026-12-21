@@ -98,9 +98,9 @@ function makeBaseManifest() {
     manifest_version: 3,
     name: "Savings Wallet",
     short_name: "Savings",
-    version: "1.0.3",
+    version: "1.0.4",
     description:
-      "Non-custodial Solana wallet with SIMD-0385 TransactionV1 (0x81) signing, pre-sign sim, xNFT launcher, and .stacc/Tor tools.",
+      "Non-custodial Solana wallet with TransactionV1 (0x81), pre-sign sim, xNFT launcher, and AllDomains/SNS/Tor tools.",
     permissions: ["storage"],
     host_permissions: ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
     action: {
@@ -249,8 +249,13 @@ async function main() {
   }
 
   // Prepare Chrome/Brave manifest inside dist-ext/
+  const baseChrome = makeBaseManifest();
   const chromeManifest = {
-    ...makeBaseManifest(),
+    ...baseChrome,
+    permissions: [...baseChrome.permissions, "sidePanel"],
+    side_panel: {
+      default_path: "popup.html?view=sidepanel",
+    },
     background: {
       service_worker: "background.js",
       type: "module",
@@ -273,6 +278,16 @@ async function main() {
   });
   const firefoxManifest = {
     ...makeBaseManifest(),
+    sidebar_action: {
+      default_panel: "popup.html?view=sidepanel",
+      default_title: "Savings Wallet",
+      default_icon: {
+        16: "icons/icon-16.png",
+        32: "icons/icon-32.png",
+        48: "icons/icon-48.png",
+        128: "icons/icon-128.png",
+      },
+    },
     background: {
       scripts: ["background.js"],
     },

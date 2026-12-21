@@ -81,7 +81,7 @@ async function fetchJupPrices(mints: string[]): Promise<Record<string, number>> 
 async function fetchTokenMeta(
   mints: string[],
 ): Promise<Record<string, { symbol?: string; name?: string; logoUrl?: string | null }>> {
-  const unique = Array.from(new Set(mints)).filter((m) => !KNOWN_TOKENS[m]).slice(0, 50);
+  const unique = Array.from(new Set(mints)).slice(0, 50);
   if (unique.length === 0) return {};
   const isExt = typeof location !== "undefined" && /^(chrome|moz)-extension:/i.test(location.protocol);
   const base = isExt ? "https://wallet.lping.fun" : "";
@@ -198,9 +198,11 @@ export async function fetchWalletPortfolio(
 
   for (const tok of tokens) {
     const meta = metaMap[tok.mint];
-    if (meta && !KNOWN_TOKENS[tok.mint]) {
-      if (meta.symbol) tok.symbol = meta.symbol;
-      if (meta.name) tok.name = meta.name;
+    if (meta) {
+      if (!KNOWN_TOKENS[tok.mint]) {
+        if (meta.symbol) tok.symbol = meta.symbol;
+        if (meta.name) tok.name = meta.name;
+      }
       if (meta.logoUrl) tok.logoUrl = meta.logoUrl;
     }
     const p = prices[tok.mint] ?? null;
@@ -228,6 +230,7 @@ export async function fetchWalletPortfolio(
   return {
     address,
     solBalance,
+    solLogoUrl: metaMap[WSOL_MINT]?.logoUrl ?? null,
     solPriceUsd,
     solUsd,
     totalUsd: anyPrice ? totalUsd : null,

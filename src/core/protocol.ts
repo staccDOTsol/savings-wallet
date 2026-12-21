@@ -87,6 +87,7 @@ export type PopupMessage =
       maxLamportsPerTx?: string;
     }
   | { type: "swig:clearAutoApprove"; origin?: string }
+  | { type: "swig:signAndSendWire"; wireBase64: string }
   | { type: "swig:vaultUpdated" };
 
 export interface PopupBackgroundState {

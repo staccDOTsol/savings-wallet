@@ -1,18 +1,34 @@
 import { useEffect, useMemo, useState } from "react";
+import {
+  PRESET_ALLDOMAINS_TLDS,
+  inspectAllDomains,
+  loadDefaultRegisterTld,
+  normalizeTld,
+  saveDefaultRegisterTld,
+  type AllDomainsQuote,
+} from "../../core/alldomains.ts";
 import { fmtSigned, fmtSol, labelProgram } from "../constants.ts";
 import type { ApprovalRequest, AutoSaveLegPreview, AutoSaveMode, SimDelta } from "../types.ts";
+
+interface ApprovalApproveOpts {
+  enableOriginAutoApprove?: boolean;
+  unlockPassword?: string;
+  registerDomainQuote?: AllDomainsQuote | null;
+}
 
 interface ApprovalViewProps {
   request: ApprovalRequest;
   txSimEnabled: boolean;
   autoSaveEnabled: boolean;
+  rpcUrl: string;
   readOnly?: boolean;
+  extLocked?: boolean;
   originAutoApproved?: boolean;
   busy?: boolean;
   error?: string | null;
   onToggleAutoSave?: (enabled: boolean) => void;
   onAutoSaveRatesChange?: (inBps: number, outBps: number) => void;
-  onApprove: (opts?: { enableOriginAutoApprove?: boolean }) => void;
+  onApprove: (opts?: ApprovalApproveOpts) => void;
   onReject: () => void;
 }
 
@@ -49,7 +65,7 @@ function deriveLeg(direction: "in" | "out", delta: SimDelta | undefined, bps: nu
 function modePillLabel(mode: AutoSaveMode): string {
   switch (mode) {
     case "append-v1":
-      return "0x81 Append";
+      return "Follow-up Preview";
     case "followup-lock":
       return "Follow-up Lock";
     case "unsupported-mint":
@@ -63,7 +79,9 @@ export function ApprovalView({
   request,
   txSimEnabled,
   autoSaveEnabled,
+  rpcUrl,
   readOnly = false,
+  extLocked = false,
   originAutoApproved = false,
   busy = false,
   error = null,
@@ -76,6 +94,17 @@ export function ApprovalView({
   const [inBps, setInBps] = useState(request.autoSave?.inBps ?? 45);
   const [outBps, setOutBps] = useState(request.autoSave?.outBps ?? 45);
   const [trustOrigin, setTrustOrigin] = useState(false);
+  const [unlockPw, setUnlockPw] = useState("");
+  const [deltaMeta, setDeltaMeta] = useState<Record<string, { symbol?: string; logoUrl?: string | null }>>({});
+
+  // Optional default-OFF "Register domain?" (always AllDomains, defaults to saved default TLD = .stacc)
+  const [regChecked, setRegChecked] = useState(false);
+  const [regLabel, setRegLabel] = useState(request.mintInit?.suggestedLabel ?? "");
+  const [regTld, setRegTld] = useState("stacc");
+  const [regDefaultTld, setRegDefaultTld] = useState("stacc");
+  const [regQuote, setRegQuote] = useState<AllDomainsQuote | null>(null);
+  const [regChecking, setRegChecking] = useState(false);
+  const [regErr, setRegErr] = useState<string | null>(null);
 
   useEffect(() => {
     setLocalOn(autoSaveEnabled);
@@ -87,6 +116,73 @@ export function ApprovalView({
       setOutBps(request.autoSave.outBps);
     }
   }, [request.id, request.autoSave]);
+
+  useEffect(() => {
+    setRegChecked(false);
+    setRegLabel(request.mintInit?.suggestedLabel ?? "");
+    setRegQuote(null);
+    setRegErr(null);
+    void loadDefaultRegisterTld().then((t) => {
+      setRegDefaultTld(t);
+      setRegTld(t);
+    });
+  }, [request.id, request.mintInit?.suggestedLabel]);
+
+  // Resolve real symbols/logos for delta mints via CF-edge-cached /api/token-meta
+  useEffect(() => {
+    const mints = Array.from(
+      new Set((request.simulation?.deltas ?? []).map((d) => d.mint).filter((m): m is string => Boolean(m))),
+    ).slice(0, 20);
+    if (mints.length === 0) return;
+    let alive = true;
+    const isExt = typeof location !== "undefined" && /^(chrome|moz)-extension:/i.test(location.protocol);
+    const base = isExt ? "https://wallet.lping.fun" : "";
+    fetch(`${base}/api/token-meta?mints=${encodeURIComponent(mints.join(","))}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: { meta?: Record<string, { symbol?: string; logoUrl?: string | null }> } | null) => {
+        if (alive && j?.meta) setDeltaMeta(j.meta);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [request.id, request.simulation?.deltas]);
+
+  useEffect(() => {
+    if (!regChecked || !request.mintInit?.isMintInit) {
+      setRegQuote(null);
+      setRegErr(null);
+      return;
+    }
+    const trimmed = regLabel.trim();
+    if (!trimmed) {
+      setRegQuote(null);
+      setRegErr(null);
+      return;
+    }
+    let alive = true;
+    setRegChecking(true);
+    setRegErr(null);
+    const timer = setTimeout(() => {
+      void inspectAllDomains(trimmed, regTld, rpcUrl, 1)
+        .then((q) => {
+          if (alive) setRegQuote(q);
+        })
+        .catch((e) => {
+          if (alive) {
+            setRegQuote(null);
+            setRegErr(e instanceof Error ? e.message : "Lookup failed");
+          }
+        })
+        .finally(() => {
+          if (alive) setRegChecking(false);
+        });
+    }, 350);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [regChecked, regLabel, regTld, rpcUrl, request.mintInit?.isMintInit]);
 
   const versionBadge =
     request.version === "v1"
@@ -101,7 +197,6 @@ export function ApprovalView({
   const simFailed = Boolean(sim && sim.attempted && !sim.ok);
   const hasRiskDelta = Boolean(sim?.deltas.some((d) => d.isRisk));
 
-  // Derive literal IN / OUT legs (excl. base tx fee 0.000005..0.00005 SOL when other deltas exist)
   const autoSaveCalc = useMemo(() => {
     if (request.kind === "signMessage") return null;
     const rawDeltas = sim?.deltas ?? [];
@@ -128,7 +223,7 @@ export function ApprovalView({
     if (!hasIn && !hasOut) {
       mode = "no-delta";
     } else if (!request.autoSave?.mode || request.autoSave.mode === "no-delta") {
-      mode = request.version === "v1" && request.wireBytes <= 3200 ? "append-v1" : "followup-lock";
+      mode = "followup-lock";
     }
 
     return {
@@ -141,7 +236,7 @@ export function ApprovalView({
       mode,
       note: request.autoSave?.note,
     };
-  }, [request.kind, request.autoSave, request.version, request.wireBytes, sim?.deltas, inBps, outBps]);
+  }, [request.kind, request.autoSave, sim?.deltas, inBps, outBps]);
 
   const handleToggle = () => {
     const next = !localOn;
@@ -159,14 +254,39 @@ export function ApprovalView({
     onAutoSaveRatesChange?.(inBps, v);
   };
 
+  const handleSetDefaultTld = async () => {
+    const saved = await saveDefaultRegisterTld(regTld);
+    setRegDefaultTld(saved);
+    setRegTld(saved);
+  };
+
+  const needsUnlock = extLocked;
+  const regBlocking = regChecked && Boolean(request.mintInit?.isMintInit) && (!regQuote || !regQuote.available || regChecking);
+
+  const ctaLabel = readOnly
+    ? "Preview Only (Watch Wallet)"
+    : busy
+      ? "Signing…"
+      : overLimit
+        ? "Exceeds Wire Limit"
+        : needsUnlock
+          ? regChecked && regQuote?.available
+            ? `Unlock & Register ${regQuote.domain}`
+            : "Unlock & Approve"
+          : regChecked && regQuote?.available
+            ? `Approve & Register ${regQuote.domain}`
+            : simFailed
+              ? "Sign Anyway (Sim Failed)"
+              : "Approve & Sign";
+
   return (
     <section className="sw-card" aria-label="Transaction approval">
       <div className="sw-card-head">
-        <div>
+        <div style={{ minWidth: 0 }}>
           <h1 className="sw-card-title" style={{ fontSize: 15 }}>
             {request.kind === "signMessage" ? "Sign Message" : "Review Transaction"}
           </h1>
-          <div className="sw-row-sub mono" style={{ marginTop: 2 }}>
+          <div className="sw-row-sub mono" style={{ marginTop: 2, overflow: "hidden", textOverflow: "ellipsis" }}>
             {request.origin}
           </div>
         </div>
@@ -229,19 +349,36 @@ export function ApprovalView({
 
               {sim && sim.deltas.length > 0 ? (
                 <div className="sw-kv-list">
-                  {sim.deltas.map((d, idx) => (
+                  {sim.deltas.map((d, idx) => {
+                    const meta = d.mint ? deltaMeta[d.mint] : undefined;
+                    const displayLabel = meta?.symbol ? meta.symbol : d.label;
+                    const displaySymbol = meta?.symbol && (d.symbol === "T22" || d.symbol === "SPL" || d.symbol.includes("…")) ? meta.symbol : d.symbol;
+                    return (
                     <div key={`${d.label}-${idx}`} className="sw-kv">
                       <span className="sw-kv-k" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                        <span>{d.label}</span>
+                        {meta?.logoUrl && (
+                          <img
+                            src={meta.logoUrl}
+                            alt={displayLabel}
+                            width={14}
+                            height={14}
+                            style={{ width: 14, height: 14, borderRadius: "50%", objectFit: "cover", flexShrink: 0 }}
+                            onError={(e) => {
+                              e.currentTarget.style.display = "none";
+                            }}
+                          />
+                        )}
+                        <span>{displayLabel}</span>
                         {d.isRisk && <span className="sw-badge sw-badge--danger">Risk</span>}
                       </span>
                       <span
                         className={`mono tnum ${d.deltaUi >= 0 ? "sw-delta-pos" : "sw-delta-neg"}`}
                       >
-                        {fmtSigned(d.deltaUi, d.symbol === "SOL" ? 5 : 4)} {d.symbol}
+                        {fmtSigned(d.deltaUi, displaySymbol === "SOL" ? 5 : 4)} {displaySymbol}
                       </span>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 !simFailed && (
@@ -288,10 +425,110 @@ export function ApprovalView({
               </span>
             </div>
             <div className="sw-kv">
-              <span className="sw-kv-k">Active Swig role</span>
+              <span className="sw-kv-k">Active signer</span>
               <span className="sw-kv-v">{request.activeRoleLabel ?? "Direct EOA signer"}</span>
             </div>
           </div>
+
+          {request.mintInit?.isMintInit && (
+            <div className="sw-well sw-well--accent" style={{ gap: 7 }} aria-label="Register AllDomains domain">
+              <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: 12, fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={regChecked}
+                  onChange={(e) => setRegChecked(e.target.checked)}
+                  style={{ accentColor: "var(--accent)", width: 14, height: 14, flexShrink: 0 }}
+                />
+                <span>Register domain?</span>
+                <span className="sw-badge mono" style={{ marginLeft: "auto", fontSize: 9.5 }}>
+                  AllDomains · .{regDefaultTld}
+                </span>
+              </label>
+
+              <div className="sw-row-sub" style={{ fontSize: 10.5 }}>
+                Detected: {request.mintInit.reason ?? "Mint init"}
+                {request.mintInit.mints[0] ? ` · ${request.mintInit.mints[0].slice(0, 6)}…` : ""}
+              </div>
+
+              {regChecked && (
+                <>
+                  <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 82px", gap: 6 }}>
+                    <input
+                      type="text"
+                      className="sw-input mono"
+                      style={{ padding: "6px 9px", fontSize: 11.5 }}
+                      value={regLabel}
+                      onChange={(e) => setRegLabel(e.target.value)}
+                      placeholder="domain name"
+                      aria-label="Domain label"
+                      spellCheck={false}
+                      autoComplete="off"
+                    />
+                    <input
+                      type="text"
+                      className="sw-input mono"
+                      style={{ padding: "6px 8px", fontSize: 11.5 }}
+                      value={`.${regTld}`}
+                      onChange={(e) => setRegTld(normalizeTld(e.target.value))}
+                      list="sw-alldomains-tlds"
+                      aria-label="AllDomains TLD"
+                      spellCheck={false}
+                    />
+                    <datalist id="sw-alldomains-tlds">
+                      {PRESET_ALLDOMAINS_TLDS.map((t) => (
+                        <option key={t} value={`.${t}`} />
+                      ))}
+                    </datalist>
+                  </div>
+
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontSize: 10.5 }}>
+                    <button
+                      type="button"
+                      className="sw-chip mono"
+                      style={{ cursor: "pointer", padding: "1px 6px", fontSize: 10 }}
+                      onClick={() => void handleSetDefaultTld()}
+                    >
+                      {regTld === regDefaultTld ? `Default: .${regDefaultTld}` : `Set .${regTld} default`}
+                    </button>
+                    {regChecking && <span className="sw-row-sub">Checking…</span>}
+                    {!regChecking && regQuote && (
+                      <span className={`sw-badge ${regQuote.available ? "sw-badge--accent" : "sw-badge--danger"}`} style={{ fontSize: 10 }}>
+                        {regQuote.available ? "Available ✓" : "Taken ✕"}
+                      </span>
+                    )}
+                  </div>
+
+                  {regErr && <div className="sw-alert sw-alert--danger" style={{ padding: "5px 8px", fontSize: 11 }}>{regErr}</div>}
+
+                  {regQuote && regQuote.available && (
+                    <div className="sw-kv-list" style={{ fontSize: 11 }}>
+                      <div className="sw-kv">
+                        <span className="sw-kv-k">Price (1y · {regQuote.domain})</span>
+                        <span className="sw-kv-v mono tnum">{regQuote.priceUi} {regQuote.mintSymbol}</span>
+                      </div>
+                      <div className="sw-kv">
+                        <span className="sw-kv-k">10% in-kind rake (70/10/10/10)</span>
+                        <span className="sw-kv-v mono tnum">+{regQuote.rakeUi} {regQuote.mintSymbol}</span>
+                      </div>
+                      <div className="sw-kv">
+                        <span className="sw-kv-k">Total</span>
+                        <span className="sw-kv-v sw-kv-v--accent mono tnum">{regQuote.totalUi} {regQuote.mintSymbol}</span>
+                      </div>
+                      <div className="sw-row-sub" style={{ fontSize: 9.5, whiteSpace: "normal" }}>
+                        Separate follow-up tx after approval · TLDHkysf… ({regQuote.feeRecipients.length} recip) + 10% rake → 70% TWAB / 10% 331n / 10% house2 / 10% house3
+                      </div>
+                    </div>
+                  )}
+
+                  {regQuote && !regQuote.available && regQuote.existingOwner && (
+                    <div className="sw-row-sub mono" style={{ fontSize: 10.5 }}>
+                      Owner: {regQuote.existingOwner.slice(0, 6)}…{regQuote.existingOwner.slice(-4)}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
 
           {autoSaveCalc && (
             <div
@@ -390,14 +627,8 @@ export function ApprovalView({
                         </div>
                       )}
                       <div className="sw-row-sub">
-                        90% you · 10% 331n forever
-                        {autoSaveCalc.mode === "followup-lock" ? " · separate follow-up tx" : ""}
+                        90% you · 10% 331n forever · preview only (does not mutate dApp tx)
                       </div>
-                      {autoSaveCalc.note && (
-                        <div className="sw-row-sub" style={{ whiteSpace: "normal" }}>
-                          {autoSaveCalc.note}
-                        </div>
-                      )}
                     </div>
                   </>
                 )
@@ -405,6 +636,31 @@ export function ApprovalView({
             </div>
           )}
         </>
+      )}
+
+      {needsUnlock && !readOnly && (
+        <div className="sw-well" style={{ gap: 6 }}>
+          <span className="sw-section-kicker">Vault Locked — Unlock in Place</span>
+          <input
+            type="password"
+            className="sw-input"
+            style={{ padding: "8px 10px", fontSize: 12.5 }}
+            placeholder="Vault password"
+            aria-label="Vault password"
+            value={unlockPw}
+            onChange={(e) => setUnlockPw(e.target.value)}
+            autoFocus
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && unlockPw && !busy && !overLimit && !regBlocking) {
+                onApprove({
+                  enableOriginAutoApprove: trustOrigin,
+                  unlockPassword: unlockPw,
+                  registerDomainQuote: regChecked && regQuote?.available ? regQuote : null,
+                });
+              }
+            }}
+          />
+        </div>
       )}
 
       {error && <div className="sw-alert sw-alert--danger">{error}</div>}
@@ -441,18 +697,16 @@ export function ApprovalView({
         <button
           type="button"
           className={`sw-btn sw-btn--full ${simFailed || overLimit ? "sw-btn--danger" : "sw-btn--primary"}`}
-          disabled={busy || overLimit || readOnly}
-          onClick={() => onApprove({ enableOriginAutoApprove: trustOrigin })}
+          disabled={busy || overLimit || readOnly || regBlocking || (needsUnlock && !unlockPw)}
+          onClick={() =>
+            onApprove({
+              enableOriginAutoApprove: trustOrigin,
+              ...(needsUnlock ? { unlockPassword: unlockPw } : {}),
+              ...(regChecked && regQuote?.available ? { registerDomainQuote: regQuote } : {}),
+            })
+          }
         >
-          {readOnly
-            ? "Preview Only (Watch Wallet)"
-            : busy
-              ? "Signing…"
-              : overLimit
-                ? "Exceeds Wire Limit"
-                : simFailed
-                  ? "Sign Anyway (Sim Failed)"
-                  : "Approve & Sign"}
+          {ctaLabel}
         </button>
         <button
           type="button"

@@ -25,17 +25,17 @@ const DEFAULT_STORES: ExtensionStoresConfig = {
     status: "coming_soon",
     url: null,
     zipUrl: "/swig-lping-wallet-chrome-brave-mv3.zip",
-    sizeLabel: "314 KB",
+    sizeLabel: "356 KB",
   },
   firefox: {
     label: "Firefox",
     status: "coming_soon",
     url: null,
     zipUrl: "/swig-lping-wallet-firefox-mv3.zip",
-    sizeLabel: "314 KB",
+    sizeLabel: "356 KB",
   },
   sourceZipUrl: "/swig-lping-wallet-source.zip",
-  sourceSizeLabel: "151 KB",
+  sourceSizeLabel: "303 KB",
 };
 
 function isSafeHttpsUrl(u: string | null | undefined): u is string {
