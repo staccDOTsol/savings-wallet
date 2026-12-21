@@ -296,6 +296,28 @@ async function fetchTokenIntel(mint?: string, symbol?: string): Promise<TokenInt
       };
     });
 
+    // Enrich any missing logoUrl (e.g. PumpSwap $WIRE / Token-2022 mints) via CF-edge-cached /api/token-meta
+    const missingLogoMints = items.filter((it) => !it.logoUrl).map((it) => it.mint);
+    if (missingLogoMints.length > 0) {
+      try {
+        const mRes = await fetch(
+          `https://wallet.lping.fun/api/token-meta?mints=${encodeURIComponent(missingLogoMints.join(","))}`,
+          { headers: { accept: "application/json" }, signal: AbortSignal.timeout(3_500) },
+        );
+        if (mRes.ok) {
+          const mj = (await mRes.json()) as { meta?: Record<string, { logoUrl?: string | null; symbol?: string; name?: string }> };
+          if (mj?.meta) {
+            for (const it of items) {
+              const hit = mj.meta[it.mint];
+              if (hit && !it.logoUrl && hit.logoUrl) it.logoUrl = safeHttps(hit.logoUrl);
+            }
+          }
+        }
+      } catch {
+        // leave monogram fallback cleanly
+      }
+    }
+
     let out: TokenIntelResponse;
     if (items.length === 0 && isMint) {
       // Check on-chain whether this base58 pubkey is actually a SPL/T22 mint vs wallet vs program!
