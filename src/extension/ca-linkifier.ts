@@ -126,18 +126,18 @@ function el<K extends keyof HTMLElementTagNameMap>(
 
 function buildSparkline(points: number[], positive: boolean): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", "0 0 252 60");
+  svg.setAttribute("viewBox", "0 0 252 48");
   svg.setAttribute("width", "100%");
-  svg.setAttribute("height", "60");
+  svg.setAttribute("height", "48");
   svg.style.display = "block";
   const color = positive ? "#A3E635" : "#F87171";
 
   if (!points || points.length < 2) {
     const line = document.createElementNS(SVG_NS, "line");
     line.setAttribute("x1", "0");
-    line.setAttribute("y1", "30");
+    line.setAttribute("y1", "24");
     line.setAttribute("x2", "252");
-    line.setAttribute("y2", "30");
+    line.setAttribute("y2", "24");
     line.setAttribute("stroke", "#2A3442");
     line.setAttribute("stroke-dasharray", "4 4");
     line.setAttribute("stroke-width", "1.5");
@@ -154,12 +154,12 @@ function buildSparkline(points: number[], positive: boolean): SVGSVGElement {
   const span = max - min || max * 0.01 || 1;
   const coords = points.map((p, i) => {
     const x = (i / (points.length - 1)) * 252;
-    const y = 54 - ((p - min) / span) * 48;
+    const y = 43 - ((p - min) / span) * 38;
     return [x, y] as const;
   });
 
   const d = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
-  const areaD = `${d} L252,60 L0,60 Z`;
+  const areaD = `${d} L252,48 L0,48 Z`;
 
   const fill = document.createElementNS(SVG_NS, "path");
   fill.setAttribute("d", areaD);
@@ -191,16 +191,18 @@ const POPOVER_CSS = `
 .card {
   position: fixed;
   z-index: 2147483647;
-  width: 280px;
+  width: 288px;
+  max-height: calc(100vh - 20px);
+  overflow-y: auto;
   background: #0B0F15;
   color: #F3F6FA;
   border: 1px solid #263140;
   border-radius: 12px;
-  padding: 12px;
+  padding: 10px 11px;
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.58);
   font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-size: 12px;
-  line-height: 1.3;
+  line-height: 1.28;
   box-sizing: border-box;
 }
 .head { display: flex; align-items: center; gap: 8px; }
@@ -224,7 +226,7 @@ const POPOVER_CSS = `
 .stat-v { font-size: 11px; font-weight: 600; color: #E8EEF6; font-variant-numeric: tabular-nums; margin-top: 1px; }
 .matches { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
 .matches-lbl { font-size: 9.5px; color: #7C899A; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 1px; }
-.match-row { display: flex; align-items: center; gap: 7px; padding: 5px 7px; border-radius: 8px; border: 1px solid #1F2937; background: #101620; text-decoration: none; color: inherit; cursor: pointer; }
+.match-row { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 7px; border: 1px solid #1F2937; background: #101620; text-decoration: none; color: inherit; cursor: pointer; }
 .match-row:hover, .match-row.active { border-color: #6B9423; background: #151E15; }
 .match-logo { width: 18px; height: 18px; border-radius: 999px; object-fit: cover; flex-shrink: 0; background: #1E293B; }
 .match-info { min-width: 0; flex: 1; }
@@ -281,9 +283,17 @@ export function initCaLinkifier(): void {
     st.setAttribute("data-sw-lping-style", "1");
     st.textContent = `
       a[data-lping-ca], a[data-lping-ticker] {
-        text-decoration: underline dotted rgba(163,230,53,0.75) !important;
+        color: inherit !important;
+        text-decoration: underline dotted rgba(163,230,53,0.85) !important;
         text-underline-offset: 2px !important;
         cursor: pointer !important;
+      }
+      a[data-lping-ca]:visited, a[data-lping-ca]:link {
+        color: inherit !important;
+      }
+      a[data-lping-ticker] {
+        color: #1D9BF0 !important;
+        white-space: nowrap !important;
       }
       a[data-lping-ca]::after {
         content: "↗";
@@ -337,13 +347,17 @@ export function initCaLinkifier(): void {
   function positionCard(rect: DOMRect) {
     const card = ensurePopover();
     card.style.display = "block";
-    const cw = 280;
-    const ch = Math.max(card.offsetHeight || 220, 120);
+    const cw = 288;
+    const ch = Math.min(card.scrollHeight || card.offsetHeight || 280, window.innerHeight - 20);
     let left = rect.left;
     if (left + cw > window.innerWidth - 10) left = Math.max(10, window.innerWidth - cw - 10);
     let top = rect.bottom + 8;
-    if (top + ch > window.innerHeight - 10 && rect.top - ch - 8 > 8) {
-      top = rect.top - ch - 8;
+    if (top + ch > window.innerHeight - 10) {
+      top = Math.max(10, window.innerHeight - ch - 10);
+      // If card overlaps the anchor line directly, try nudging right beside it
+      if (rect.right + 12 + cw <= window.innerWidth - 10) {
+        left = rect.right + 12;
+      }
     }
     card.style.left = `${Math.max(8, left)}px`;
     card.style.top = `${Math.max(8, top)}px`;

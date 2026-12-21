@@ -50,6 +50,7 @@ export function WalletHomeView({
   onQuickSwapLock,
 }: WalletHomeViewProps) {
   const [copied, setCopied] = useState(false);
+  const [showAllOrca, setShowAllOrca] = useState(false);
 
   const activeAddress =
     activeMode === "swig" && swigState.deployed && (swigState.walletAddress || swigState.pda)
@@ -278,42 +279,92 @@ export function WalletHomeView({
         </div>
       </div>
 
-      {portfolio.nfts.length > 0 && (
-        <div className="sw-field">
-          <div className="sw-card-head">
-            <span className="sw-section-kicker">Locked Orca &amp; NFTs</span>
-            <span className="sw-badge sw-badge--accent tnum">{portfolio.nfts.length}</span>
-          </div>
-          <div className="sw-list">
-            {portfolio.nfts.slice(0, 6).map((nft) => (
-              <div
-                key={nft.tokenAccount}
-                className={`sw-row ${nft.isOrcaPosition ? "sw-row--highlight" : ""}`}
-              >
-                <div className="sw-row-left">
-                  <span className={`sw-avatar ${nft.isOrcaPosition ? "sw-avatar--accent" : ""}`}>
-                    LP
-                  </span>
-                  <div className="sw-row-meta">
-                    <span className="sw-row-title">
-                      {nft.isOrcaPosition ? "Orca Position NFT" : nft.symbol}
+      {portfolio.nfts.length > 0 && (() => {
+        const orcaNfts = portfolio.nfts.filter((n) => n.isOrcaPosition);
+        const otherNfts = portfolio.nfts.filter((n) => !n.isOrcaPosition);
+        return (
+          <div className="sw-field">
+            <div className="sw-card-head">
+              <span className="sw-section-kicker">Locked Orca &amp; NFTs</span>
+              <span className="sw-badge sw-badge--accent tnum">{portfolio.nfts.length}</span>
+            </div>
+            <div className="sw-list">
+              {orcaNfts.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className="sw-row sw-row--highlight"
+                    style={{ width: "100%", textAlign: "left", cursor: "pointer" }}
+                    onClick={() => setShowAllOrca((v) => !v)}
+                  >
+                    <div className="sw-row-left">
+                      <span className="sw-avatar sw-avatar--accent">LP</span>
+                      <div className="sw-row-meta">
+                        <span className="sw-row-title">
+                          {orcaNfts.length === 1
+                            ? "Orca Locked Position"
+                            : `${orcaNfts.length} Locked Orca Positions`}
+                        </span>
+                        <span className="sw-row-sub mono">
+                          {orcaNfts.length === 1
+                            ? shortAddr(orcaNfts[0].mint, 6, 4)
+                            : `Aggregated · ${showAllOrca ? "hide" : "tap to expand"}`}
+                        </span>
+                      </div>
+                    </div>
+                    <span className="sw-badge sw-badge--accent tnum">
+                      {orcaNfts.length} {showAllOrca ? "▴" : "▾"}
                     </span>
-                    <span className="sw-row-sub mono">{shortAddr(nft.mint, 6, 4)}</span>
+                  </button>
+                  {showAllOrca &&
+                    orcaNfts.map((nft) => (
+                      <div
+                        key={nft.tokenAccount}
+                        className="sw-row"
+                        style={{ paddingLeft: 18, opacity: 0.92 }}
+                      >
+                        <div className="sw-row-left">
+                          <span className="sw-avatar" style={{ fontSize: 10 }}>LP</span>
+                          <div className="sw-row-meta">
+                            <span className="sw-row-title">Orca Position NFT</span>
+                            <span className="sw-row-sub mono">{shortAddr(nft.mint, 6, 4)}</span>
+                          </div>
+                        </div>
+                        <a
+                          href={solscanAccount(nft.mint)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="sw-btn sw-btn--xs"
+                        >
+                          NFT
+                        </a>
+                      </div>
+                    ))}
+                </>
+              )}
+              {otherNfts.slice(0, 6).map((nft) => (
+                <div key={nft.tokenAccount} className="sw-row">
+                  <div className="sw-row-left">
+                    <span className="sw-avatar">NFT</span>
+                    <div className="sw-row-meta">
+                      <span className="sw-row-title">{nft.symbol}</span>
+                      <span className="sw-row-sub mono">{shortAddr(nft.mint, 6, 4)}</span>
+                    </div>
                   </div>
+                  <a
+                    href={solscanAccount(nft.mint)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="sw-btn sw-btn--xs"
+                  >
+                    NFT
+                  </a>
                 </div>
-                <a
-                  href={solscanAccount(nft.mint)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="sw-btn sw-btn--xs"
-                >
-                  NFT
-                </a>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {modules.swapLock && onQuickSwapLock && (
         <div className="sw-well sw-well--accent">
