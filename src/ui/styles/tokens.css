@@ -61,15 +61,23 @@ body.mode-pwa {
 }
 
 body.mode-popup {
-  width: 380px;
+  width: 100%;
   min-width: 380px;
-  max-width: 380px;
-  height: 600px;
   min-height: 600px;
-  max-height: 600px;
+  height: 100%;
   overflow-y: auto;
   overflow-x: hidden;
   background-image: radial-gradient(380px 200px at 50% -70px, rgba(163, 230, 53, 0.08), transparent 72%);
+}
+
+body.mode-popup.mode-window {
+  min-width: 0;
+  max-width: none;
+  min-height: 100dvh;
+  max-height: none;
+  height: auto;
+  width: 100%;
+  background-image: radial-gradient(760px 320px at 50% -100px, rgba(163, 230, 53, 0.08), transparent 72%);
 }
 
 a,
