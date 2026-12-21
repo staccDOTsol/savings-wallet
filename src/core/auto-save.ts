@@ -146,6 +146,11 @@ export function buildAutoSavePlan(params: BuildAutoSavePlanParams): AutoSavePlan
 
   for (const td of params.sim.tokenDeltas) {
     if (td.owner !== user || td.deltaAmount === 0n) continue;
+    // Never slice NFTs / indivisible 1-unit transfers or 0-decimal SFTs!
+    const absAmt = td.deltaAmount < 0n ? -td.deltaAmount : td.deltaAmount;
+    if (absAmt === 1n) continue;
+    const maybeDec = (td as { decimals?: number }).decimals;
+    if (maybeDec === 0) continue;
     if (td.deltaAmount < 0n) negCandidates.push({ mint: td.mint, delta: td.deltaAmount });
     else posCandidates.push({ mint: td.mint, delta: td.deltaAmount });
   }

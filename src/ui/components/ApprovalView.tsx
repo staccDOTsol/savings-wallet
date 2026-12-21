@@ -219,7 +219,17 @@ export function ApprovalView({
 
   const autoSaveCalc = useMemo(() => {
     if (request.kind === "signMessage") return null;
-    const rawDeltas = sim?.deltas ?? [];
+    const isSliceableFungible = (d: SimDelta) => {
+      if (d.symbol === "NFT" || d.label === "NFT") return false;
+      const metaDec = d.mint ? (deltaMeta[d.mint] as { decimals?: number } | undefined)?.decimals : undefined;
+      if (metaDec === 0) return false;
+      // Never preview slicing an indivisible 1-unit unknown SPL/T22 (e.g. Orca Position NFT)
+      if ((d.symbol === "T22" || d.symbol === "SPL") && Number.isInteger(d.deltaUi) && Math.abs(d.deltaUi) === 1) {
+        return false;
+      }
+      return true;
+    };
+    const rawDeltas = (sim?.deltas ?? []).filter(isSliceableFungible);
     const nonFeeNeg = rawDeltas.filter((d) => {
       if (d.deltaUi >= 0) return false;
       const isTinyFee =

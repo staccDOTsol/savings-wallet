@@ -516,6 +516,34 @@ describe("auto-save (Universal Delta Decoder — 2-sided, IN-only, OUT-only, adv
       summary: { version: 1, prefixHex: "0x81", byteLength: 3_800, maxByteLength: 4_096, accountCount: 58, maxAccounts: 64, feePayer: user, signerPubkeys: [user], numRequiredSignatures: 1, staticAddresses: [], programIds: [], programLabels: [], recentBlockhash: TEST_BLOCKHASH, hasHolosolRidealong: false, preSignedIndexes: [] },
     });
     assert.equal(big.mode, "followup-lock");
+
+    // Never slice NFTs (delta = ±1n or decimals = 0 SFT even at high bps)
+    const nftInOut = buildAutoSavePlan({
+      user,
+      inBps: 255,
+      outBps: 255,
+      sim: makeSim({
+        tokenDeltas: [
+          { tokenAccount: "nft1", mint: unknownMint, owner: user, program: "token22", beforeAmount: 1n, afterAmount: 0n, deltaAmount: -1n },
+          { tokenAccount: "nft2", mint: SOL_MINT, owner: user, program: "token22", beforeAmount: 0n, afterAmount: 1n, deltaAmount: 1n },
+        ],
+      }),
+    });
+    assert.equal(nftInOut.legsMask, 0);
+    assert.equal(nftInOut.mode, "none");
+
+    const sftZeroDec = buildAutoSavePlan({
+      user,
+      inBps: 255,
+      outBps: 255,
+      sim: makeSim({
+        tokenDeltas: [
+          { tokenAccount: "sft1", mint: unknownMint, owner: user, program: "spl", beforeAmount: 0n, afterAmount: 500n, deltaAmount: 500n, decimals: 0 } as never,
+        ],
+      }),
+    });
+    assert.equal(sftZeroDec.legsMask, 0);
+    assert.equal(sftZeroDec.mode, "none");
   });
 });
 
