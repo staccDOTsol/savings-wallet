@@ -19,6 +19,7 @@ import {
   buildActionsFromPreset,
   buildAddRoleTx,
   buildAuthorityInfo,
+  buildDirectSolTransferTx,
   buildRemoveRoleTx,
   createSwig,
   deriveSwigIdFromOwner,
@@ -27,6 +28,8 @@ import {
   type DecodedSwigRole as CoreSwigRole,
   type SwigPresetId,
 } from "../core/swig.ts";
+import { resolveDomainToOnion } from "../core/ouija.ts";
+import { isValidPubkey } from "../core/codec.ts";
 import { inspectSquadsAccount } from "../core/squads.ts";
 import {
   decodeTxSummary,
@@ -48,7 +51,7 @@ import { TopBar } from "./components/TopBar.tsx";
 import { OnboardingView } from "./components/OnboardingView.tsx";
 import { WalletHomeView } from "./components/WalletHomeView.tsx";
 import { RulesView } from "./components/RulesView.tsx";
-import { SendView } from "./components/SendView.tsx";
+import { SendView, type PinnedContact } from "./components/SendView.tsx";
 import { ApprovalView } from "./components/ApprovalView.tsx";
 import { ModulesDrawer } from "./components/ModulesDrawer.tsx";
 import { ExtensionCard } from "./components/ExtensionCard.tsx";
@@ -863,18 +866,37 @@ export function App({ mode }: AppProps) {
     setSendBusy(true);
     setSendError(null);
     try {
+      let resolvedTo = toAddress.trim();
+      if (!isValidPubkey(resolvedTo)) {
+        const res = await resolveDomainToOnion(resolvedTo, effectiveRpc);
+        resolvedTo = res.owner;
+      }
+      const lamports = BigInt(Math.round(Number(amountSol) * 1e9));
+      if (activeMode === "swig" && swigState.deployed && swigState.walletAddress) {
+        const rootRole = swigState.roles.find((r) => r.isRoot) ?? swigState.roles[0];
+        const wire = await buildDirectSolTransferTx({
+          from: eoaAddress,
+          to: resolvedTo,
+          lamports,
+          swigAddress: swigState.pda,
+          roleId: rootRole?.roleId ?? 0,
+          rpcUrl: effectiveRpc,
+          format: "v0",
+        });
+        await previewWire(wire, `Swig Transfer → ${shortAddr(resolvedTo, 4, 4)}`);
+        return;
+      }
       const fromPk = new PublicKey(eoaAddress);
-      const toPk = new PublicKey(toAddress);
-      const lamports = Math.round(Number(amountSol) * 1e9);
+      const toPk = new PublicKey(resolvedTo);
       const conn = new Connection(effectiveRpc, "confirmed");
       const { blockhash } = await conn.getLatestBlockhash("confirmed");
       const msg = new TransactionMessage({
         payerKey: fromPk,
         recentBlockhash: blockhash,
-        instructions: [SystemProgram.transfer({ fromPubkey: fromPk, toPubkey: toPk, lamports })],
+        instructions: [SystemProgram.transfer({ fromPubkey: fromPk, toPubkey: toPk, lamports: Number(lamports) })],
       }).compileToV0Message();
       const wire = new VersionedTransaction(msg).serialize();
-      await previewWire(wire, "Savings Wallet (transfer)");
+      await previewWire(wire, `Savings Wallet → ${shortAddr(resolvedTo, 4, 4)}`);
     } catch (err) {
       setSendError(err instanceof Error ? err.message : "Failed to build transfer");
     } finally {
@@ -1270,6 +1292,36 @@ export function App({ mode }: AppProps) {
     setApprovalError(null);
   };
 
+  const pinnedContacts: PinnedContact[] = useMemo(() => {
+    if (!unlocked) return [];
+    const list: PinnedContact[] = [];
+    const seen = new Set<string>();
+    const push = (label: string, address: string | undefined, accent = false) => {
+      if (!address || seen.has(address)) return;
+      seen.add(address);
+      list.push({ label, address, accent });
+    };
+    if (activeMode === "swig") {
+      if (eoaAddress) push("My EOA", eoaAddress, true);
+      if (swigState.deployed && swigState.walletAddress) push("My Swig", swigState.walletAddress);
+    } else {
+      if (swigState.deployed && swigState.walletAddress) push("My Swig", swigState.walletAddress, true);
+      if (eoaAddress) push("My EOA", eoaAddress);
+    }
+    try {
+      const accts = vaultRef.current?.getUnlockedPayload().accounts ?? [];
+      for (const a of accts) {
+        if (a.pubkey && a.pubkey !== eoaAddress) push(a.label || "Other EOA", a.pubkey);
+        if (a.swigAddress && a.swigAddress !== swigState.walletAddress) {
+          push(`${a.label || "Other"} Swig`, a.swigAddress);
+        }
+      }
+    } catch {
+      // watch-only or locked
+    }
+    return list;
+  }, [unlocked, activeMode, eoaAddress, swigState.deployed, swigState.walletAddress]);
+
   const showSideColumn = mode === "pwa" && tab !== "xnfts";
 
   return (
@@ -1519,6 +1571,7 @@ export function App({ mode }: AppProps) {
               {tab === "send" && (
                 <SendView
                   solBalance={portfolio.solBalance}
+                  pinnedContacts={pinnedContacts}
                   busy={sendBusy}
                   error={sendError}
                   onPreviewSend={handlePreviewSend}
