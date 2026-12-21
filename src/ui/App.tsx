@@ -319,6 +319,10 @@ export function App({ mode }: AppProps) {
     signature: string;
     slot?: number;
     solscanUrl: string;
+    autoSaved?: boolean;
+    autoSaveLamports?: string;
+    autoSaveReusedPos?: boolean;
+    autoSaveFallback?: string;
   } | null>(null);
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [approvalError, setApprovalError] = useState<string | null>(null);
@@ -1148,6 +1152,8 @@ export function App({ mode }: AppProps) {
     enableOriginAutoApprove?: boolean;
     unlockPassword?: string;
     registerDomainQuote?: AllDomainsQuote | null;
+    autoSave?: boolean;
+    autoSaveInBps?: number;
   }) => {
     if (!approval) return;
     setApprovalBusy(true);
@@ -1170,12 +1176,23 @@ export function App({ mode }: AppProps) {
           ok?: boolean;
           locked?: boolean;
           error?: string;
-          result?: { directBroadcast?: boolean; signature?: string; slot?: number; solscanUrl?: string };
+          result?: {
+            directBroadcast?: boolean;
+            signature?: string;
+            slot?: number;
+            solscanUrl?: string;
+            autoSaved?: boolean;
+            autoSaveLamports?: string;
+            autoSaveReusedPos?: boolean;
+            autoSaveFallback?: string;
+          };
         }>({
           type: "swig:resolveApproval",
           id: extApprovalId,
           approved: true,
           ...(opts?.enableOriginAutoApprove ? { enableAutoApprove: true } : {}),
+          ...(typeof opts?.autoSave === "boolean" ? { autoSave: opts.autoSave } : {}),
+          ...(typeof opts?.autoSaveInBps === "number" ? { autoSaveInBps: opts.autoSaveInBps } : {}),
         });
         if (!resp?.ok) {
           if (resp?.locked) setExtLocked(true);
@@ -1196,6 +1213,10 @@ export function App({ mode }: AppProps) {
             signature: resp.result.signature,
             slot: resp.result.slot,
             solscanUrl: resp.result.solscanUrl ?? `https://solscan.io/tx/${resp.result.signature}`,
+            autoSaved: resp.result.autoSaved,
+            autoSaveLamports: resp.result.autoSaveLamports,
+            autoSaveReusedPos: resp.result.autoSaveReusedPos,
+            autoSaveFallback: resp.result.autoSaveFallback,
           });
           return;
         }
@@ -1411,6 +1432,13 @@ export function App({ mode }: AppProps) {
               }
               txSimEnabled={matrix.modules.txSim}
               autoSaveEnabled={matrix.modules.autoSave}
+              showAutoSave={Boolean(
+                extApprovalId &&
+                  extSignerMode === "swig" &&
+                  approval.kind !== "signMessage" &&
+                  !approval.simulation?.programs.includes("ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ") &&
+                  !/lping\.fun/i.test(approval.origin),
+              )}
               rpcUrl={effectiveRpc}
               readOnly={watchOnly}
               extLocked={Boolean(extApprovalId && extLocked)}

@@ -457,7 +457,7 @@ function toWireV0(
 
 const DEFAULT_SWIG_V1_CONFIG: V1Config = {
   computeUnitLimit: 400_000,
-  loadedAccountsDataSizeLimit: 64_000_000,
+  loadedAccountsDataSizeLimit: 67_108_864,
 };
 
 function toWireV1(
@@ -474,7 +474,7 @@ function toWireV1(
       Math.max(v1Config?.computeUnitLimit ?? 0, DEFAULT_SWIG_V1_CONFIG.computeUnitLimit!),
     ),
     loadedAccountsDataSizeLimit: Math.min(
-      64_000_000,
+      67_108_864,
       Math.max(
         v1Config?.loadedAccountsDataSizeLimit ?? 0,
         DEFAULT_SWIG_V1_CONFIG.loadedAccountsDataSizeLimit!,

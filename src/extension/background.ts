@@ -29,9 +29,10 @@ import {
 } from "../core/tx-engine.ts";
 import { validateAppSessionRequest } from "../core/app-scopes.ts";
 import { buildSwigSignTx } from "../core/swig.ts";
-import { PublicKey, TransactionInstruction, VersionedTransaction } from "@solana/web3.js";
-import { SWIG_PROGRAM_ID } from "../core/codec.ts";
-import { parseTransactionV1, V1_VERSION_PREFIX, type V1Config } from "../core/txv1.ts";
+import { PublicKey, TransactionInstruction, VersionedTransaction, type Keypair } from "@solana/web3.js";
+import { LP_ZAP_PROGRAM_ID, SWIG_PROGRAM_ID } from "../core/codec.ts";
+import { parseTransactionV1, V1_MAX_TX_BYTES, V1_VERSION_PREFIX, type V1Config } from "../core/txv1.ts";
+import { buildSwigAutoSaveAppendIxs, inferGrossWsolFromInnerIxs } from "../core/swig-autosave.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const extApi: typeof chrome = (globalThis as any).browser ?? (globalThis as any).chrome;
@@ -132,13 +133,26 @@ async function loadSignerMode(): Promise<SignerModeState> {
   return { mode: "eoa" };
 }
 
+interface SwigWrapResult {
+  wireBytes: Uint8Array;
+  wrappedInSwig: boolean;
+  extraSigners: Keypair[];
+  autoSaved?: boolean;
+  autoSaveLamports?: string;
+  autoSaveReusedPos?: boolean;
+  autoSaveFallback?: string;
+}
+
 async function maybeWrapWithSwigSignV2(
   rawWire: Uint8Array,
   payerPubkey: string,
   rpcUrl: string,
-): Promise<Uint8Array> {
+  autoSaveOpts?: { enabled: boolean; inBps: number; origin?: string },
+): Promise<SwigWrapResult> {
   const sm = await loadSignerMode();
-  if (sm.mode !== "swig" || !sm.swigAddress || !sm.swigWalletAddress) return rawWire;
+  if (sm.mode !== "swig" || !sm.swigAddress || !sm.swigWalletAddress) {
+    return { wireBytes: rawWire, wrappedInSwig: false, extraSigners: [] };
+  }
   const innerIxs: TransactionInstruction[] = [];
   let alreadySwig = false;
   let targetsSwigWallet = false;
@@ -149,7 +163,9 @@ async function maybeWrapWithSwigSignV2(
     v1Config = p.config;
     alreadySwig = p.programIds.includes(SWIG_PROGRAM_ID);
     targetsSwigWallet = p.staticAddresses.includes(sm.swigWalletAddress);
-    if (alreadySwig || !targetsSwigWallet) return rawWire;
+    if (alreadySwig || !targetsSwigWallet) {
+      return { wireBytes: rawWire, wrappedInSwig: false, extraSigners: [] };
+    }
     const preSignedOther = p.signatures.some(
       (sig, idx) =>
         p.signerPubkeys[idx] !== sm.swigWalletAddress && sig.some((b) => b !== 0),
@@ -186,7 +202,9 @@ async function maybeWrapWithSwigSignV2(
     const keys = msg.staticAccountKeys.map((k) => k.toBase58());
     alreadySwig = keys.includes(SWIG_PROGRAM_ID);
     targetsSwigWallet = keys.includes(sm.swigWalletAddress);
-    if (alreadySwig || !targetsSwigWallet) return rawWire;
+    if (alreadySwig || !targetsSwigWallet) {
+      return { wireBytes: rawWire, wrappedInSwig: false, extraSigners: [] };
+    }
     const preSignedOther = vtx.signatures.some(
       (sig, idx) => keys[idx] !== sm.swigWalletAddress && sig.some((b) => b !== 0),
     );
@@ -218,7 +236,60 @@ async function maybeWrapWithSwigSignV2(
     }
   }
 
-  if (innerIxs.length === 0) return rawWire;
+  if (innerIxs.length === 0) {
+    return { wireBytes: rawWire, wrappedInSwig: false, extraSigners: [] };
+  }
+
+  const alreadyLpZap = innerIxs.some((ix) => ix.programId.toBase58() === LP_ZAP_PROGRAM_ID);
+  const isLpingOrigin = Boolean(autoSaveOpts?.origin && /\.?lping\.fun$/i.test(new URL(autoSaveOpts.origin).hostname));
+  let autoSaveFallback: string | undefined;
+
+  // Optional default-ON atomic side-by-side Auto-Save (lp-zap Tag 3 Memo noop -> Orca DNxvuj9c 12Nq lock forever!)
+  if (autoSaveOpts?.enabled && autoSaveOpts.inBps > 0 && !alreadyLpZap && !isLpingOrigin) {
+    try {
+      const grossSol = inferGrossWsolFromInnerIxs(innerIxs, sm.swigWalletAddress);
+      const append = await buildSwigAutoSaveAppendIxs({
+        rpcUrl,
+        swigWallet: sm.swigWalletAddress,
+        grossSolLamports: grossSol,
+        inBps: autoSaveOpts.inBps,
+      });
+      if (append) {
+        const combined = await buildSwigSignTx({
+          swigAddress: sm.swigAddress,
+          payer: payerPubkey,
+          roleId: sm.roleId ?? 0,
+          innerInstructions: [...innerIxs, ...append.instructions],
+          rpcUrl,
+          format: "v1",
+          v1Config: {
+            ...v1Config,
+            computeUnitLimit: Math.max(v1Config?.computeUnitLimit ?? 0, 800_000),
+            loadedAccountsDataSizeLimit: 67_108_864,
+          },
+        });
+        if (combined.wireBytes.length <= V1_MAX_TX_BYTES) {
+          const simC = await simulateTx(combined.wireBytes, { rpcUrl, swigAddress: sm.swigAddress });
+          if (simC.ok) {
+            return {
+              wireBytes: combined.wireBytes,
+              wrappedInSwig: true,
+              extraSigners: append.extraSigners,
+              autoSaved: true,
+              autoSaveLamports: append.lockLamports.toString(),
+              autoSaveReusedPos: append.reusedPos,
+            };
+          }
+          autoSaveFallback = simC.err ?? "Auto-Save sim failed";
+        } else {
+          autoSaveFallback = "Exceeds 4,096 B with Auto-Save";
+        }
+      }
+    } catch (e) {
+      autoSaveFallback = e instanceof Error ? e.message : "Auto-Save skipped";
+    }
+  }
+
   const wrapped = await buildSwigSignTx({
     swigAddress: sm.swigAddress,
     payer: payerPubkey,
@@ -232,7 +303,13 @@ async function maybeWrapWithSwigSignV2(
   if (!sim.ok) {
     throw new RetryableApprovalError(`Swig signV2 sim failed: ${sim.err ?? "unknown error"}`);
   }
-  return wrapped.wireBytes;
+  return {
+    wireBytes: wrapped.wireBytes,
+    wrappedInSwig: true,
+    extraSigners: [],
+    autoSaved: false,
+    autoSaveFallback,
+  };
 }
 
 async function resetAutoLock(): Promise<void> {
@@ -312,7 +389,10 @@ function enqueueApproval(approval: PendingApproval): Promise<BridgeResponse> {
   });
 }
 
-async function executeApprovedAction(approval: PendingApproval): Promise<unknown> {
+async function executeApprovedAction(
+  approval: PendingApproval,
+  autoSaveOpts?: { enabled: boolean; inBps: number },
+): Promise<unknown> {
   const cfg = await loadWalletConfig(vaultStorage);
   await ensureSessionRestored();
   if (!vault.isUnlocked) {
@@ -364,25 +444,32 @@ async function executeApprovedAction(approval: PendingApproval): Promise<unknown
   ) {
     const signed: string[] = [];
     for (const raw of txs) {
-      const target = await maybeWrapWithSwigSignV2(raw, active.pubkey, cfg.rpcUrl);
-      const wrappedInSwig = target !== raw;
-      if (wrappedInSwig) {
+      const wrapped = await maybeWrapWithSwigSignV2(raw, active.pubkey, cfg.rpcUrl, {
+        enabled: autoSaveOpts?.enabled ?? true,
+        inBps: autoSaveOpts?.inBps ?? 45,
+        origin: approval.origin,
+      });
+      let s = await signWireTransaction(wrapped.wireBytes, keypair);
+      for (const es of wrapped.extraSigners) s = await signWireTransaction(s, es);
+      if (wrapped.wrappedInSwig) {
         if (txs.length > 1) {
           throw new RetryableApprovalError(
             "Batch signAllTransactions requires EOA mode — switch signer or sign 1 tx at a time.",
           );
         }
         // dApps like jup.ag reject modified messageBytes on signTransaction; broadcast Swig signV2 directly!
-        const s = await signWireTransaction(target, keypair);
         const sent = await sendAndConfirmWire(s, cfg.rpcUrl);
         return {
           directBroadcast: true,
           signature: sent.signature,
           slot: sent.slot,
           solscanUrl: `https://solscan.io/tx/${sent.signature}`,
+          autoSaved: Boolean(wrapped.autoSaved),
+          autoSaveLamports: wrapped.autoSaveLamports,
+          autoSaveReusedPos: wrapped.autoSaveReusedPos,
+          autoSaveFallback: wrapped.autoSaveFallback,
         };
       }
-      const s = await signWireTransaction(target, keypair);
       signed.push(encodeBase64(s));
     }
     if (approval.kind === "signTransactionV1") {
@@ -392,10 +479,20 @@ async function executeApprovedAction(approval: PendingApproval): Promise<unknown
   }
 
   if (approval.kind === "signAndSendTransaction" || approval.kind === "signAndSendTransactionV1") {
-    const target = await maybeWrapWithSwigSignV2(txs[0], active.pubkey, cfg.rpcUrl);
-    const signed = await signWireTransaction(target, keypair);
+    const wrapped = await maybeWrapWithSwigSignV2(txs[0], active.pubkey, cfg.rpcUrl, {
+      enabled: autoSaveOpts?.enabled ?? true,
+      inBps: autoSaveOpts?.inBps ?? 45,
+      origin: approval.origin,
+    });
+    let signed = await signWireTransaction(wrapped.wireBytes, keypair);
+    for (const es of wrapped.extraSigners) signed = await signWireTransaction(signed, es);
     const sent = await sendAndConfirmWire(signed, cfg.rpcUrl);
-    return { signature: sent.signature, slot: sent.slot };
+    return {
+      signature: sent.signature,
+      slot: sent.slot,
+      autoSaved: Boolean(wrapped.autoSaved),
+      autoSaveLamports: wrapped.autoSaveLamports,
+    };
   }
 
   throw new Error(`Unsupported approval kind: ${approval.kind}`);
@@ -665,7 +762,10 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
           };
           await saveWalletConfig(cfg, vaultStorage);
         }
-        const result = await executeApprovedAction(entry.approval);
+        const result = await executeApprovedAction(entry.approval, {
+          enabled: msg.autoSave ?? true,
+          inBps: typeof msg.autoSaveInBps === "number" ? msg.autoSaveInBps : 45,
+        });
         pendingApprovals.delete(msg.id);
         markApprovalResolved(msg.id);
         const rObj = result as { directBroadcast?: boolean; signature?: string; solscanUrl?: string } | null;

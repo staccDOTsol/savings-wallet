@@ -77,6 +77,8 @@ export type PopupMessage =
       error?: string;
       enableAutoApprove?: boolean;
       autoApproveMaxLamports?: string;
+      autoSave?: boolean;
+      autoSaveInBps?: number;
     }
   | { type: "swig:setAutoLock"; minutes: number }
   | {

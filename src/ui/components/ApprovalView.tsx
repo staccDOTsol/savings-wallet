@@ -14,17 +14,30 @@ interface ApprovalApproveOpts {
   enableOriginAutoApprove?: boolean;
   unlockPassword?: string;
   registerDomainQuote?: AllDomainsQuote | null;
+  autoSave?: boolean;
+  autoSaveInBps?: number;
+}
+
+interface ConfirmedTxInfo {
+  signature: string;
+  slot?: number;
+  solscanUrl: string;
+  autoSaved?: boolean;
+  autoSaveLamports?: string;
+  autoSaveReusedPos?: boolean;
+  autoSaveFallback?: string;
 }
 
 interface ApprovalViewProps {
   request: ApprovalRequest;
   txSimEnabled: boolean;
   autoSaveEnabled: boolean;
+  showAutoSave?: boolean;
   rpcUrl: string;
   readOnly?: boolean;
   extLocked?: boolean;
   directBroadcastSwig?: boolean;
-  confirmedTx?: { signature: string; slot?: number; solscanUrl: string } | null;
+  confirmedTx?: ConfirmedTxInfo | null;
   originAutoApproved?: boolean;
   busy?: boolean;
   error?: string | null;
@@ -82,6 +95,7 @@ export function ApprovalView({
   request,
   txSimEnabled,
   autoSaveEnabled,
+  showAutoSave = false,
   rpcUrl,
   readOnly = false,
   extLocked = false,
@@ -293,6 +307,18 @@ export function ApprovalView({
           <div className="sw-row-sub">
             Broadcast directly via Swig PDA (dApp anti-tamper blocks modified return bytes).
           </div>
+          {confirmedTx.autoSaved && (
+            <div className="sw-kv">
+              <span className="sw-kv-k">Auto-Save (Orca 12Nq)</span>
+              <span className="sw-kv-v sw-kv-v--accent mono tnum">
+                +{(Number(confirmedTx.autoSaveLamports ?? "0") / 1e9).toFixed(6).replace(/\.?0+$/, "")} SOL locked
+                {confirmedTx.autoSaveReusedPos ? " (reused NFT)" : " (new T22 NFT)"}
+              </span>
+            </div>
+          )}
+          {!confirmedTx.autoSaved && confirmedTx.autoSaveFallback && (
+            <div className="sw-row-sub">Swap only (Auto-Save skipped: {confirmedTx.autoSaveFallback})</div>
+          )}
         </div>
         <div className="sw-approval-cta">
           <a
@@ -589,7 +615,7 @@ export function ApprovalView({
             </div>
           )}
 
-          {autoSaveCalc && (
+          {showAutoSave && autoSaveCalc && (
             <div
               className={`sw-autosave-card ${!localOn || !autoSaveCalc.hasAny ? "sw-autosave-card--off" : ""}`}
               aria-label="Universal Auto-Save"
@@ -686,7 +712,9 @@ export function ApprovalView({
                         </div>
                       )}
                       <div className="sw-row-sub">
-                        90% you · 10% 331n forever · preview only (does not mutate dApp tx)
+                        {directBroadcastSwig
+                          ? "Atomic in same 0x81 Swig tx · 90% your Orca NFT / 10% rake vault · ~0.002 SOL 1x NFT rent"
+                          : "90% you · 10% 331n forever"}
                       </div>
                     </div>
                   </>
@@ -715,6 +743,7 @@ export function ApprovalView({
                   enableOriginAutoApprove: trustOrigin,
                   unlockPassword: unlockPw,
                   registerDomainQuote: regChecked && regQuote?.available ? regQuote : null,
+                  ...(showAutoSave ? { autoSave: localOn, autoSaveInBps: inBps } : {}),
                 });
               }
             }}
@@ -762,6 +791,7 @@ export function ApprovalView({
               enableOriginAutoApprove: trustOrigin,
               ...(needsUnlock ? { unlockPassword: unlockPw } : {}),
               ...(regChecked && regQuote?.available ? { registerDomainQuote: regQuote } : {}),
+              ...(showAutoSave ? { autoSave: localOn, autoSaveInBps: inBps } : {}),
             })
           }
         >
