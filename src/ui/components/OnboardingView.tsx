@@ -229,6 +229,11 @@ export function OnboardingView({
                     : "Open Watch-Only Wallet"}
           </span>
         </button>
+        {!vaultExists && tab !== "watch" && (
+          <div className="sw-row-sub" style={{ textAlign: "center", fontSize: 10.5 }}>
+            Auto-deploys Swig PDA · ~0.0035 SOL rent
+          </div>
+        )}
       </form>
 
       {vaultExists && onResetVault && (

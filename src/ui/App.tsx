@@ -325,6 +325,7 @@ export function App({ mode }: AppProps) {
   const [xnftsLoading, setXnftsLoading] = useState(true);
   const [activeXnft, setActiveXnft] = useState<XnftEntry | null>(null);
   const pendingXnftReplyRef = useRef<((ok: boolean, result?: unknown, error?: string) => void) | null>(null);
+  const swigAutoDeployAttemptedRef = useRef<Set<string>>(new Set());
 
   const urlParams = useMemo(() => new URLSearchParams(window.location.search), []);
   const pendingApprovalParam = urlParams.get("approval");
@@ -596,6 +597,73 @@ export function App({ mode }: AppProps) {
     void refreshPolicyState(eoaAddress);
   }, [unlocked, eoaAddress, refreshPolicyState]);
 
+  const ensureSwigDeployed = useCallback(
+    async (ownerAddr: string, kp: Keypair) => {
+      if (!matrix.engines.swig || !ownerAddr) return;
+      if (swigAutoDeployAttemptedRef.current.has(ownerAddr)) return;
+      swigAutoDeployAttemptedRef.current.add(ownerAddr);
+      try {
+        const swigId = await deriveSwigIdFromOwner(ownerAddr);
+        const pda = deriveSwigPdaFromId(swigId);
+        const existing = await fetchSwigState(pda, effectiveRpc);
+        if (existing.exists) {
+          setSwigState({
+            deployed: true,
+            pda,
+            swigIdHex: Array.from(swigId, (b) => b.toString(16).padStart(2, "0")).join(""),
+            walletAddress: existing.walletAddress || pda,
+            rentEstimateLamports: Number(EST_CREATE_SWIG_RENT_LAMPORTS),
+            roles: existing.roles.map((r) => mapCoreRole(r, ownerAddr)),
+            loading: false,
+            error: null,
+          });
+          return;
+        }
+        const conn = new Connection(effectiveRpc, "confirmed");
+        const balLamports = await conn.getBalance(kp.publicKey, "confirmed");
+        if (balLamports < 4_000_000) {
+          // Wait for funding — retry automatically once SOL arrives
+          swigAutoDeployAttemptedRef.current.delete(ownerAddr);
+          setStatusBanner({
+            kind: "accent",
+            text: `Swig PDA ready (${shortAddr(pda, 6, 4)}) — auto-deploys once funded ≥ 0.004 SOL`,
+          });
+          return;
+        }
+        setStatusBanner({ kind: "accent", text: `Auto-deploying Swig PDA ${shortAddr(pda, 6, 4)}…` });
+        const built = await createSwig({
+          payer: ownerAddr,
+          rootAuthority: buildAuthorityInfo({ kind: "ed25519", pubkey: ownerAddr }),
+          rpcUrl: effectiveRpc,
+          format: "v0",
+        });
+        const signed = await signWireTransaction(built.wireBytes, kp);
+        const sent = await sendAndConfirmWire(signed, effectiveRpc);
+        setStatusBanner({
+          kind: "accent",
+          text: `Swig PDA live: ${shortAddr(pda, 6, 4)} (${shortAddr(sent.signature, 6, 4)})`,
+        });
+        void refreshPolicyState(ownerAddr);
+      } catch (err) {
+        swigAutoDeployAttemptedRef.current.delete(ownerAddr);
+        setRulesError(err instanceof Error ? err.message : "Auto-deploy Swig failed");
+      }
+    },
+    [effectiveRpc, matrix.engines.swig, refreshPolicyState],
+  );
+
+  useEffect(() => {
+    if (!unlocked || watchOnly || !eoaAddress || !matrix.engines.swig) return;
+    if (swigState.loading || swigState.deployed) return;
+    if (portfolio.solBalance < 0.004) return;
+    try {
+      const kp = vaultRef.current!.getActiveKeypair();
+      void ensureSwigDeployed(eoaAddress, kp);
+    } catch {
+      // vault locked
+    }
+  }, [unlocked, watchOnly, eoaAddress, matrix.engines.swig, swigState.loading, swigState.deployed, portfolio.solBalance, ensureSwigDeployed]);
+
   const handleUnlock = async (password: string) => {
     setAuthBusy(true);
     setAuthError(null);
@@ -607,6 +675,9 @@ export function App({ mode }: AppProps) {
       setUnlocked(true);
       setStatusBanner(null);
       if (mode === "popup") void sendPopupMsg({ type: "swig:unlock", password });
+      if (acct.kind !== "watch") {
+        void ensureSwigDeployed(acct.pubkey, vaultRef.current!.getActiveKeypair());
+      }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : "Failed to unlock vault");
     } finally {
@@ -629,6 +700,7 @@ export function App({ mode }: AppProps) {
         void sendPopupMsg({ type: "swig:vaultUpdated" });
         void sendPopupMsg({ type: "swig:unlock", password });
       }
+      void ensureSwigDeployed(acct.pubkey, vaultRef.current!.getActiveKeypair());
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : "Failed to create vault");
     } finally {
@@ -651,6 +723,7 @@ export function App({ mode }: AppProps) {
         void sendPopupMsg({ type: "swig:vaultUpdated" });
         void sendPopupMsg({ type: "swig:unlock", password });
       }
+      void ensureSwigDeployed(acct.pubkey, vaultRef.current!.getActiveKeypair());
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : "Invalid secret key");
     } finally {
