@@ -31,7 +31,7 @@ import { validateAppSessionRequest } from "../core/app-scopes.ts";
 import { buildSwigSignTx } from "../core/swig.ts";
 import { PublicKey, TransactionInstruction, VersionedTransaction } from "@solana/web3.js";
 import { SWIG_PROGRAM_ID } from "../core/codec.ts";
-import { parseTransactionV1, V1_VERSION_PREFIX } from "../core/txv1.ts";
+import { parseTransactionV1, V1_VERSION_PREFIX, type V1Config } from "../core/txv1.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const extApi: typeof chrome = (globalThis as any).browser ?? (globalThis as any).chrome;
@@ -43,6 +43,14 @@ interface PendingEntry {
   approval: PendingApproval;
   resolve: (value: BridgeResponse) => void;
   windowId?: number;
+  inFlight?: boolean;
+}
+
+class RetryableApprovalError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RetryableApprovalError";
+  }
 }
 
 const SESSION_UNLOCK_KEY = "swig_session_unlock_v1";
@@ -56,6 +64,14 @@ interface SignerModeState {
 }
 
 const pendingApprovals = new Map<string, PendingEntry>();
+const resolvedApprovalIds = new Set<string>();
+function markApprovalResolved(id: string): void {
+  resolvedApprovalIds.add(id);
+  if (resolvedApprovalIds.size > 50) {
+    const oldest = resolvedApprovalIds.values().next().value;
+    if (oldest) resolvedApprovalIds.delete(oldest);
+  }
+}
 let autoLockTimer: ReturnType<typeof setTimeout> | null = null;
 let autoLockMinutes = 15;
 
@@ -126,9 +142,11 @@ async function maybeWrapWithSwigSignV2(
   const innerIxs: TransactionInstruction[] = [];
   let alreadySwig = false;
   let targetsSwigWallet = false;
+  let v1Config: V1Config | undefined;
 
   if (rawWire[0] === V1_VERSION_PREFIX) {
     const p = parseTransactionV1(rawWire);
+    v1Config = p.config;
     alreadySwig = p.programIds.includes(SWIG_PROGRAM_ID);
     targetsSwigWallet = p.staticAddresses.includes(sm.swigWalletAddress);
     if (alreadySwig || !targetsSwigWallet) return rawWire;
@@ -208,10 +226,11 @@ async function maybeWrapWithSwigSignV2(
     innerInstructions: innerIxs,
     rpcUrl,
     format: rawWire[0] === V1_VERSION_PREFIX ? "v1" : "v0",
+    v1Config,
   });
   const sim = await simulateTx(wrapped.wireBytes, { rpcUrl, swigAddress: sm.swigAddress });
   if (!sim.ok) {
-    throw new Error(`Swig signV2 sim failed: ${sim.err ?? "unknown error"}`);
+    throw new RetryableApprovalError(`Swig signV2 sim failed: ${sim.err ?? "unknown error"}`);
   }
   return wrapped.wireBytes;
 }
@@ -585,10 +604,19 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
     case "swig:resolveApproval": {
       const entry = pendingApprovals.get(msg.id);
       if (!entry) {
-        return { ok: false, error: "Approval not found or already resolved (replay blocked)" };
+        return {
+          ok: false,
+          error: resolvedApprovalIds.has(msg.id)
+            ? "Already resolved — close this window"
+            : "Request expired — close this window and retry on the dApp",
+        };
+      }
+      if (entry.inFlight) {
+        return { ok: false, error: "Already signing — please wait…" };
       }
       if (!msg.approved) {
         pendingApprovals.delete(msg.id);
+        markApprovalResolved(msg.id);
         entry.resolve(makeReply(msg.id, false, undefined, msg.error || "Rejected by user"));
         return { ok: true };
       }
@@ -600,8 +628,8 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
           error: "Vault is locked — enter password below to unlock & approve",
         };
       }
-      // Delete immediately BEFORE async signing to block double-submit/replay attacks!
-      pendingApprovals.delete(msg.id);
+      // Guard against concurrent double-submit/replay while async signing runs.
+      entry.inFlight = true;
       try {
         if (msg.enableAutoApprove && entry.approval.origin) {
           const cfg = await loadWalletConfig(vaultStorage);
@@ -613,10 +641,19 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
           await saveWalletConfig(cfg, vaultStorage);
         }
         const result = await executeApprovedAction(entry.approval);
+        pendingApprovals.delete(msg.id);
+        markApprovalResolved(msg.id);
         entry.resolve(makeReply(msg.id, true, result));
         return { ok: true, result };
       } catch (e) {
         const errMsg = e instanceof Error ? e.message : "Action failed";
+        if (e instanceof RetryableApprovalError) {
+          // Pre-sign sim/guard failure — keep request alive so user can switch signer / retry / reject!
+          entry.inFlight = false;
+          return { ok: false, error: errMsg };
+        }
+        pendingApprovals.delete(msg.id);
+        markApprovalResolved(msg.id);
         entry.resolve(makeReply(msg.id, false, undefined, errMsg));
         return { ok: false, error: errMsg };
       }
@@ -642,6 +679,7 @@ extApi.windows?.onRemoved?.addListener((windowId: number) => {
   for (const [id, entry] of pendingApprovals.entries()) {
     if (entry.windowId === windowId) {
       pendingApprovals.delete(id);
+      markApprovalResolved(id);
       entry.resolve(makeReply(id, false, undefined, "Approval window closed"));
     }
   }

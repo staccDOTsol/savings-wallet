@@ -46,7 +46,7 @@ import {
   encodeBase58,
   labelProgram,
 } from "./codec.ts";
-import { compileUnsignedTransactionV1 } from "./txv1.ts";
+import { compileUnsignedTransactionV1, type V1Config } from "./txv1.ts";
 
 export { SWIG_PROGRAM_ID, SWIG_PROGRAM_ADDRESS };
 
@@ -455,11 +455,32 @@ function toWireV0(
   return new VersionedTransaction(msg).serialize();
 }
 
+const DEFAULT_SWIG_V1_CONFIG: V1Config = {
+  computeUnitLimit: 400_000,
+  loadedAccountsDataSizeLimit: 64_000_000,
+};
+
 function toWireV1(
   payer: string,
   blockhash: string,
   instructions: TransactionInstruction[],
+  v1Config?: V1Config,
 ): Uint8Array {
+  const merged: V1Config = {
+    ...DEFAULT_SWIG_V1_CONFIG,
+    ...v1Config,
+    computeUnitLimit: Math.min(
+      1_400_000,
+      Math.max(v1Config?.computeUnitLimit ?? 0, DEFAULT_SWIG_V1_CONFIG.computeUnitLimit!),
+    ),
+    loadedAccountsDataSizeLimit: Math.min(
+      64_000_000,
+      Math.max(
+        v1Config?.loadedAccountsDataSizeLimit ?? 0,
+        DEFAULT_SWIG_V1_CONFIG.loadedAccountsDataSizeLimit!,
+      ),
+    ),
+  };
   return compileUnsignedTransactionV1(
     payer,
     blockhash,
@@ -472,6 +493,7 @@ function toWireV1(
       })),
       data: ix.data,
     })),
+    merged,
   ).wireBytes;
 }
 
@@ -603,6 +625,7 @@ export async function buildSwigSignTx(args: {
   swig?: Swig;
   withSubAccount?: boolean;
   format?: "v0" | "v1";
+  v1Config?: V1Config;
 }): Promise<{ instructions: TransactionInstruction[]; wireBytes: Uint8Array }> {
   const conn = new Connection(args.rpcUrl || DEFAULT_RPC_URL, "confirmed");
   const swig = args.swig ?? (await fetchSwig(conn, new PublicKey(args.swigAddress), { commitment: "confirmed" }));
@@ -617,7 +640,7 @@ export async function buildSwigSignTx(args: {
   const { blockhash } = await conn.getLatestBlockhash("confirmed");
   const wireBytes =
     args.format === "v1"
-      ? toWireV1(args.payer, blockhash, instructions)
+      ? toWireV1(args.payer, blockhash, instructions, args.v1Config)
       : toWireV0(payerPk, blockhash, instructions);
   return { instructions, wireBytes };
 }
