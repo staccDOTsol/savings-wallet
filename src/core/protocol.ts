@@ -90,6 +90,7 @@ export type PopupMessage =
     }
   | { type: "swig:clearAutoApprove"; origin?: string }
   | { type: "swig:setCaLinks"; enabled: boolean }
+  | { type: "swig:checkMints"; addresses: string[] }
   | { type: "swig:tokenIntel"; mint?: string; symbol?: string }
   | { type: "swig:quickQuote"; outputMint: string; amountLamports: string }
   | { type: "swig:quickTrade"; outputMint: string; amountLamports: string; inBps?: number }

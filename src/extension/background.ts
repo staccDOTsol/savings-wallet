@@ -68,7 +68,69 @@ const CANONICAL_SYMBOL_MINTS: Record<string, string> = {
   WIRE: "CafNJDCEJ1cBZzAt6gboYezTmW6RLE4bJr6NrVWopump",
 };
 const tokenIntelCache = new Map<string, { ts: number; data: TokenIntelResponse }>();
+const mintCheckCache = new Map<string, { ts: number; isMint: boolean }>();
 const recentDirectBroadcasts = new Map<string, { ts: number; sig: string }>();
+
+async function handleCheckMints(addresses: string[]): Promise<{ ok: boolean; mints: Record<string, boolean> }> {
+  const unique = Array.from(
+    new Set(
+      (Array.isArray(addresses) ? addresses : [])
+        .map((a) => (typeof a === "string" ? a.trim() : ""))
+        .filter((a) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a)),
+    ),
+  ).slice(0, 100);
+  const out: Record<string, boolean> = {};
+  const toQuery: string[] = [];
+  const now = Date.now();
+  for (const a of unique) {
+    const hit = mintCheckCache.get(a);
+    if (hit && now - hit.ts < 600_000) {
+      out[a] = hit.isMint;
+    } else {
+      toQuery.push(a);
+    }
+  }
+  if (toQuery.length > 0) {
+    const cfg = await loadWalletConfig(vaultStorage);
+    const urls = Array.from(new Set([cfg.rpcUrl, "https://solana-rpc.publicnode.com"]));
+    let values: Array<{ owner?: string; data?: { parsed?: { type?: string } } } | null> | null = null;
+    for (const rpcUrl of urls) {
+      try {
+        const res = (await fetch(rpcUrl, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "getMultipleAccounts",
+            params: [toQuery, { encoding: "jsonParsed" }],
+          }),
+          signal: AbortSignal.timeout(5_000),
+        }).then((r) => r.json())) as {
+          result?: { value?: Array<{ owner?: string; data?: { parsed?: { type?: string } } } | null> };
+        };
+        if (Array.isArray(res?.result?.value)) {
+          values = res.result.value;
+          break;
+        }
+      } catch {
+        // try fallback
+      }
+    }
+    if (values) {
+      for (let i = 0; i < toQuery.length; i++) {
+        const v = values[i];
+        const isTokProg =
+          v?.owner === "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" ||
+          v?.owner === "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+        const isMint = Boolean(isTokProg && v?.data?.parsed?.type === "mint");
+        mintCheckCache.set(toQuery[i], { ts: now, isMint });
+        out[toQuery[i]] = isMint;
+      }
+    }
+  }
+  return { ok: true, mints: out };
+}
 
 async function loadCaLinksEnabled(): Promise<boolean> {
   try {
@@ -1154,6 +1216,8 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
     case "swig:setCaLinks":
       await extApi.storage.local.set({ [CA_LINKS_STORAGE_KEY]: Boolean(msg.enabled) });
       return getBackgroundState();
+    case "swig:checkMints":
+      return handleCheckMints(msg.addresses);
     case "swig:tokenIntel":
       return fetchTokenIntel(msg.mint, msg.symbol);
     case "swig:quickQuote":

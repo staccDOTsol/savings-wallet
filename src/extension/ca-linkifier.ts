@@ -276,6 +276,31 @@ export function initCaLinkifier(): void {
   let pinned = false;
   let activeKey = "";
   const clientCache = new Map<string, { ts: number; data: TokenIntelResponse }>();
+  const mintVerdicts = new Map<string, boolean>();
+  const inflightChecks = new Set<string>();
+
+  function requestMintCheck(addrs: string[], onDone: () => void) {
+    const missing = addrs.filter((a) => !mintVerdicts.has(a) && !inflightChecks.has(a));
+    if (missing.length === 0) return;
+    missing.forEach((a) => inflightChecks.add(a));
+    try {
+      extApi.runtime.sendMessage(
+        { type: "swig:checkMints", addresses: missing },
+        (resp: { ok?: boolean; mints?: Record<string, boolean> } | undefined) => {
+          missing.forEach((a) => inflightChecks.delete(a));
+          if (extApi.runtime.lastError || !resp?.mints) return;
+          let anyTrue = false;
+          for (const [k, v] of Object.entries(resp.mints)) {
+            mintVerdicts.set(k, Boolean(v));
+            if (v) anyTrue = true;
+          }
+          if (anyTrue) onDone();
+        },
+      );
+    } catch {
+      missing.forEach((a) => inflightChecks.delete(a));
+    }
+  }
 
   function ensureStyle() {
     if (injectedStyle) return;
@@ -766,6 +791,7 @@ export function initCaLinkifier(): void {
     });
 
     const targets: Text[] = [];
+    const unknownCandidates = new Set<string>();
     let cur = walker.nextNode();
     let cap = 0;
     while (cur && cap < 200) {
@@ -774,6 +800,27 @@ export function initCaLinkifier(): void {
       cur = walker.nextNode();
     }
 
+    // Pass 1: collect unverified base58 candidates & batch-precheck on-chain if SPL/Token-2022 mint!
+    for (const textNode of targets) {
+      const text = textNode.nodeValue ?? "";
+      BASE58_RE.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = BASE58_RE.exec(text)) !== null) {
+        const candidate = match[1];
+        const start = match.index;
+        const prevChar = start > 0 ? text[start - 1] : "";
+        const nextChar = start + candidate.length < text.length ? text[start + candidate.length] : "";
+        if (prevChar === "/" || prevChar === ":" || nextChar === "/" || !isValidSolMintCandidate(candidate)) {
+          continue;
+        }
+        if (!mintVerdicts.has(candidate)) unknownCandidates.add(candidate);
+      }
+    }
+    if (unknownCandidates.size > 0) {
+      requestMintCheck(Array.from(unknownCandidates), scheduleScan);
+    }
+
+    // Pass 2: ONLY linkify addresses confirmed on-chain as SPL / Token-2022 Mint accounts!
     for (const textNode of targets) {
       const text = textNode.nodeValue ?? "";
       BASE58_RE.lastIndex = 0;
@@ -786,8 +833,13 @@ export function initCaLinkifier(): void {
         const start = match.index;
         const prevChar = start > 0 ? text[start - 1] : "";
         const nextChar = start + candidate.length < text.length ? text[start + candidate.length] : "";
-        // Skip URLs or longer tokens/signatures
-        if (prevChar === "/" || prevChar === ":" || nextChar === "/" || !isValidSolMintCandidate(candidate)) {
+        if (
+          prevChar === "/" ||
+          prevChar === ":" ||
+          nextChar === "/" ||
+          !isValidSolMintCandidate(candidate) ||
+          mintVerdicts.get(candidate) !== true
+        ) {
           continue;
         }
         if (start > lastIdx) frag.appendChild(document.createTextNode(text.slice(lastIdx, start)));
