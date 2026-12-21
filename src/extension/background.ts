@@ -180,7 +180,7 @@ function synthDeltaPoints(p: number | null, ch?: DexPair["priceChange"]): number
 async function fetchGeckoOhlcv(pairAddress: string | null): Promise<number[]> {
   if (!pairAddress || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(pairAddress)) return [];
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 2200);
+  const timer = setTimeout(() => ctrl.abort(), 1100);
   try {
     const res = await fetch(
       `https://api.geckoterminal.com/api/v2/networks/solana/pools/${pairAddress}/ohlcv/hour?limit=24`,
@@ -261,7 +261,21 @@ async function fetchTokenIntel(mint?: string, symbol?: string): Promise<TokenInt
     });
 
     const picked = sorted.slice(0, isMint ? 1 : 4);
-    const primaryOhlcv = picked[0] ? await fetchGeckoOhlcv(picked[0].pairAddress ?? null) : [];
+    const primaryPairAddr = picked[0]?.pairAddress ?? null;
+    const missingLogoMints = picked.filter((p) => !safeHttps(p.info?.imageUrl)).map((p) => p.baseToken!.address!);
+    // Race GeckoTerminal 24h OHLC + CF-edge-cached /api/token-meta in PARALLEL (zero waterfall!)
+    const [primaryOhlcv, metaMap] = await Promise.all([
+      fetchGeckoOhlcv(primaryPairAddr),
+      missingLogoMints.length > 0
+        ? fetch(`https://wallet.lping.fun/api/token-meta?mints=${encodeURIComponent(missingLogoMints.join(","))}`, {
+            headers: { accept: "application/json" },
+            signal: AbortSignal.timeout(1_200),
+          })
+            .then((r) => (r.ok ? (r.json() as Promise<{ meta?: Record<string, { logoUrl?: string | null }> }>) : null))
+            .then((j) => j?.meta ?? {})
+            .catch(() => ({} as Record<string, { logoUrl?: string | null }>))
+        : Promise.resolve({} as Record<string, { logoUrl?: string | null }>),
+    ]);
     const items: TokenIntelItem[] = picked.map((p, idx) => {
       const addr = p.baseToken!.address!;
       const price = p.priceUsd !== undefined ? Number(p.priceUsd) : null;
@@ -273,7 +287,7 @@ async function fetchTokenIntel(mint?: string, symbol?: string): Promise<TokenInt
         mint: addr,
         symbol: (p.baseToken?.symbol ?? "SPL").slice(0, 14),
         name: (p.baseToken?.name ?? "Solana Token").slice(0, 32),
-        logoUrl: safeHttps(p.info?.imageUrl),
+        logoUrl: safeHttps(p.info?.imageUrl) ?? safeHttps(metaMap[addr]?.logoUrl),
         priceUsd: priceNum,
         change5m: typeof p.priceChange?.m5 === "number" ? p.priceChange.m5 : null,
         change1h: typeof p.priceChange?.h1 === "number" ? p.priceChange.h1 : null,
@@ -295,28 +309,6 @@ async function fetchTokenIntel(mint?: string, symbol?: string): Promise<TokenInt
         chartSource: useGecko ? "gecko-24h" : deltaPts.length >= 2 ? "deltas" : "none",
       };
     });
-
-    // Enrich any missing logoUrl (e.g. PumpSwap $WIRE / Token-2022 mints) via CF-edge-cached /api/token-meta
-    const missingLogoMints = items.filter((it) => !it.logoUrl).map((it) => it.mint);
-    if (missingLogoMints.length > 0) {
-      try {
-        const mRes = await fetch(
-          `https://wallet.lping.fun/api/token-meta?mints=${encodeURIComponent(missingLogoMints.join(","))}`,
-          { headers: { accept: "application/json" }, signal: AbortSignal.timeout(3_500) },
-        );
-        if (mRes.ok) {
-          const mj = (await mRes.json()) as { meta?: Record<string, { logoUrl?: string | null; symbol?: string; name?: string }> };
-          if (mj?.meta) {
-            for (const it of items) {
-              const hit = mj.meta[it.mint];
-              if (hit && !it.logoUrl && hit.logoUrl) it.logoUrl = safeHttps(hit.logoUrl);
-            }
-          }
-        }
-      } catch {
-        // leave monogram fallback cleanly
-      }
-    }
 
     let out: TokenIntelResponse;
     if (items.length === 0 && isMint) {

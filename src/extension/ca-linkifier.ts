@@ -747,7 +747,10 @@ export function initCaLinkifier(): void {
       if (!enabled) return;
       if (hideTimer) window.clearTimeout(hideTimer);
       if (showTimer) window.clearTimeout(showTimer);
-      showTimer = window.setTimeout(() => openCard(a, mint, symbol, false), 120);
+      // Instant display (0ms if cached, 40ms intent buffer otherwise)
+      const key = mint ? `m:${mint}` : `s:${(symbol ?? "").toUpperCase()}`;
+      if (clientCache.has(key)) openCard(a, mint, symbol, false);
+      else showTimer = window.setTimeout(() => openCard(a, mint, symbol, false), 40);
     });
     a.addEventListener("mouseleave", () => {
       if (showTimer) window.clearTimeout(showTimer);
@@ -767,8 +770,10 @@ export function initCaLinkifier(): void {
         if (!ticker) continue;
         a.dataset.lpingTicker = ticker;
         const known = FAST_TICKER_MAP[ticker];
-        a.title = `Savings Wallet: hover/click for $${ticker} matches, chart & trade on jup.lping.fun`;
+        a.removeAttribute("title");
         attachHoverHandlers(a, undefined, ticker);
+        // Warm cache in background so hovering $cashtag pops instantaneously!
+        void fetchIntel(undefined, ticker);
         void known;
       }
     }
@@ -849,8 +854,9 @@ export function initCaLinkifier(): void {
         a.rel = "noopener noreferrer";
         a.dataset.lpingCa = candidate;
         a.textContent = candidate;
-        a.title = `Trade ${shortMint(candidate)} on jup.lping.fun (0.45% auto-save)`;
         attachHoverHandlers(a, candidate, undefined);
+        // Warm cache in background so hover is instant!
+        void fetchIntel(candidate, undefined);
         frag.appendChild(a);
         lastIdx = start + candidate.length;
         changed = true;
