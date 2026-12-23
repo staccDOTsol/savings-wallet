@@ -16,12 +16,26 @@
     "md": "https://live.nash.trading/favicon.svg"
   },
   "programIds": [
-    "34xEGh8xQdeovFrvP4owSYFsSFWRXyPbfeRe23qHWsbT",
     "8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ",
-    "9ThRixp46TwtAhjxn2apyojMogQr3vvXUCBCsNrhFSgC",
-    "62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP",
-    "4GMGc9aorW8GAWhAY3GrskuEX5PWnxwka9XGvYvz8Fvj"
+    "62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP"
   ],
   "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
-  "longDescription": "Live Nash trading terminal with verified Solana programs."
+  "longDescription": "Live Nash trading terminal with verified Solana programs.",
+  "unavailablePrograms": [
+    {
+      "name": "blender_venue",
+      "available": false,
+      "message": "coming back again soon"
+    },
+    {
+      "name": "blender_binary",
+      "available": false,
+      "message": "coming back again soon"
+    },
+    {
+      "name": "holo_escrow",
+      "available": false,
+      "message": "coming back again soon"
+    }
+  ]
 }

@@ -30,6 +30,7 @@ export interface AppScopePreset {
   origin: string;
   category: "swap-lock" | "lst" | "rpc" | "trading" | "games" | "culture";
   kind: AppScopeKind;
+  unavailablePrograms?: string[];
   programIds: string[];
   programLabels: string[];
   destinationAllowlist?: string[];
@@ -151,12 +152,12 @@ export const APP_SCOPES: readonly AppScopePreset[] = [
     programIds: [
       LP_ZAP_PROGRAM_ID,
       TOROSOL_PROGRAM_ID,
-      NASH_PROG_9TH,
       TOROSOL_POOL_PROGRAM_ID,
       ORCA_WHIRLPOOL_PROGRAM_ID,
       SANCTUM_STAKE_POOL_PROGRAM_ID,
     ],
-    programLabels: ["lp-zap", "toroSOL", "9ThRixp4", "Fwd8W2RJ", "Orca Whirlpool", "Sanctum Stake Pool"],
+    unavailablePrograms: ["Blender Binary"],
+    programLabels: ["lp-zap", "toroSOL", "Fwd8W2RJ", "Orca Whirlpool", "Sanctum Stake Pool"],
     solRecurringCapLamports: "250000000",
     solRecurringCapUi: "0.25 SOL / 24h",
     windowSlots: SLOTS_24H,
@@ -171,14 +172,15 @@ export const APP_SCOPES: readonly AppScopePreset[] = [
     origin: "https://pulse.holosol.xyz",
     category: "swap-lock",
     kind: "defi_scoped",
-    programIds: [TOROSOL_PROGRAM_ID, NASH_PROG_4GM, HOLOSOL_PROGRAM_ID, TOROSOL_POOL_PROGRAM_ID],
-    programLabels: ["toroSOL", "4GMGc9ao", "Holosol", "Fwd8W2RJ"],
+    programIds: [TOROSOL_PROGRAM_ID, TOROSOL_POOL_PROGRAM_ID],
+    unavailablePrograms: ["Escrow", "Doublemint"],
+    programLabels: ["toroSOL", "Fwd8W2RJ"],
     solRecurringCapLamports: "100000000",
     solRecurringCapUi: "0.1 SOL / 24h",
     windowSlots: SLOTS_24H,
     sessionDurationSlots: SLOTS_24H,
     sessionDurationLabel: "24h",
-    note: "Verified Pulse mainnet programs (62sN5ruW, 4GMGc9ao, HKiSnPXa, Fwd8W2RJ).",
+    note: "Verified Pulse mainnet programs (62sN5ruW, Fwd8W2RJ).",
     verifiedPrograms: true,
   },
   {
@@ -203,14 +205,15 @@ export const APP_SCOPES: readonly AppScopePreset[] = [
     origin: "https://live.nash.trading",
     category: "trading",
     kind: "defi_scoped",
-    programIds: [NASH_PROG_34X, NASH_PROG_8GY, NASH_PROG_9TH, TOROSOL_PROGRAM_ID, NASH_PROG_4GM],
-    programLabels: ["34xEGh8x", "8gyrzcYi", "9ThRixp4", "toroSOL", "4GMGc9ao"],
+    programIds: [NASH_PROG_8GY, TOROSOL_PROGRAM_ID],
+    unavailablePrograms: ["Venue", "Binary", "Escrow"],
+    programLabels: ["8gyrzcYi", "toroSOL"],
     solRecurringCapLamports: "250000000",
     solRecurringCapUi: "0.25 SOL / 24h",
     windowSlots: SLOTS_24H,
     sessionDurationSlots: SLOTS_24H,
     sessionDurationLabel: "24h",
-    note: "Verified live.nash.trading mainnet programs (34xEGh8x, 8gyrzcYi, 9ThRixp4, 62sN5ruW, 4GMGc9ao).",
+    note: "Verified live.nash.trading mainnet programs (8gyrzcYi, 62sN5ruW).",
     verifiedPrograms: true,
   },
   {
@@ -219,8 +222,9 @@ export const APP_SCOPES: readonly AppScopePreset[] = [
     origin: "https://holosol.xyz",
     category: "rpc",
     kind: "micropay_destination",
-    programIds: [HOLOSOL_PROGRAM_ID],
-    programLabels: ["Holosol Program"],
+    programIds: [],
+    programLabels: [],
+    unavailablePrograms: ["Doublemint"],
     destinationAllowlist: [HOLOSOL_TREASURY],
     solRecurringCapLamports: "50000000",
     solRecurringCapUi: "0.05 SOL / 24h",
@@ -228,7 +232,7 @@ export const APP_SCOPES: readonly AppScopePreset[] = [
     sessionDurationSlots: SLOTS_7D,
     sessionDurationLabel: "7d",
     note: "Destination-scoped x402 RPC credit top-ups strictly to Holosol Treasury (EimgziyP…).",
-    verifiedPrograms: true,
+    verifiedPrograms: false,
   },
   {
     id: "stacc-trade",
@@ -348,6 +352,7 @@ export function validateAppSessionRequest(
       error: `Unknown appId "${appId}". Scoped sessions are restricted to verified presets in app-scopes.ts (no arbitrary program escalation).`,
     };
   }
+  if (scope.unavailablePrograms?.length && !scope.programIds.length) return { ok: false, error: "coming back again soon" };
   const cleanOrigin = requestOrigin.replace(/\/+$/, "").toLowerCase();
   const isLocal = cleanOrigin.startsWith("http://localhost") || cleanOrigin.startsWith("http://127.0.0.1");
   const originMatches = cleanOrigin === scope.origin.toLowerCase() || isLocal;

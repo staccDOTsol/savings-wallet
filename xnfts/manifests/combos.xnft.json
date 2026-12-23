@@ -18,11 +18,17 @@
   "programIds": [
     "ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ",
     "62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP",
-    "9ThRixp46TwtAhjxn2apyojMogQr3vvXUCBCsNrhFSgC",
     "Fwd8W2RJ3ptGutucK1aTUYfe8iXj37WtjQBzUx7awF9K",
     "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
     "SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY"
   ],
   "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
-  "longDescription": "Atomic multi-leg Solana strategy combos via verified programs."
+  "longDescription": "Atomic multi-leg Solana strategy combos via verified programs.",
+  "unavailablePrograms": [
+    {
+      "name": "blender_binary",
+      "available": false,
+      "message": "coming back again soon"
+    }
+  ]
 }

@@ -7,6 +7,8 @@ export interface AppScopeItem {
   dailySolCapLamports: number;
   sessionHours: number;
   programs: string[];
+  available?: boolean;
+  unavailablePrograms?: string[];
   note?: string;
 }
 
@@ -57,6 +59,9 @@ export function ConnectedAppsCard({
                       </span>
                     )}
                   </span>
+                  {app.unavailablePrograms?.length ? (
+                    <small style={{ color:"#a9aaae", fontSize:10 }}>{app.unavailablePrograms.join(" · ")} · coming back again soon</small>
+                  ) : null}
                   <span className="sw-row-sub mono">
                     {fmtSol(app.dailySolCapLamports / 1e9, 2)} SOL/{app.sessionHours >= 48 ? `${Math.round(app.sessionHours / 24)}d` : `${app.sessionHours}h`}
                     {app.programs.length > 0 ? ` · ${app.programs.length} progs` : " · read/x402"}
@@ -77,8 +82,8 @@ export function ConnectedAppsCard({
                 <button
                   type="button"
                   className="sw-btn sw-btn--sm"
-                  style={{ height: 28, fontSize: 11, padding: "0 9px" }}
-                  disabled={watchOnly || !swigDeployed || busyAppId === app.appId}
+                  style={{ height: 28, fontSize: 11, padding: "0 9px", filter: app.available === false ? "grayscale(1)" : undefined }}
+                  disabled={app.available === false || watchOnly || !swigDeployed || busyAppId === app.appId}
                   onClick={() => onGrantApp(app.appId)}
                 >
                   {busyAppId === app.appId ? "…" : "Grant"}

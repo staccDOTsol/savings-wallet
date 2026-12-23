@@ -15,7 +15,11 @@
       "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
       "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"
     ],
-    "programLabels": ["lp-zap", "Orca Whirlpool", "Jupiter v6"],
+    "programLabels": [
+      "lp-zap",
+      "Orca Whirlpool",
+      "Jupiter v6"
+    ],
     "solRecurringCapLamports": "250000000",
     "solRecurringCapUi": "0.25 SOL / 24h",
     "sessionDurationLabel": "24h",
@@ -39,7 +43,11 @@
       "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
       "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"
     ],
-    "programLabels": ["lp-zap", "Orca Whirlpool", "Jupiter v6"],
+    "programLabels": [
+      "lp-zap",
+      "Orca Whirlpool",
+      "Jupiter v6"
+    ],
     "solRecurringCapLamports": "250000000",
     "solRecurringCapUi": "0.25 SOL / 24h",
     "sessionDurationLabel": "24h",
@@ -63,7 +71,11 @@
       "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
       "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"
     ],
-    "programLabels": ["lp-zap", "Orca Whirlpool", "Jupiter v6"],
+    "programLabels": [
+      "lp-zap",
+      "Orca Whirlpool",
+      "Jupiter v6"
+    ],
     "solRecurringCapLamports": "250000000",
     "solRecurringCapUi": "0.25 SOL / 24h",
     "sessionDurationLabel": "24h",
@@ -86,7 +98,10 @@
       "ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ",
       "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc"
     ],
-    "programLabels": ["lp-zap", "Orca Whirlpool"],
+    "programLabels": [
+      "lp-zap",
+      "Orca Whirlpool"
+    ],
     "solRecurringCapLamports": "250000000",
     "solRecurringCapUi": "0.25 SOL / 24h",
     "sessionDurationLabel": "24h",
@@ -111,7 +126,12 @@
       "SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY",
       "ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ"
     ],
-    "programLabels": ["toroSOL LaunchedLst", "toroSOL Fwd8W2RJ", "Sanctum Stake Pool", "lp-zap"],
+    "programLabels": [
+      "toroSOL LaunchedLst",
+      "toroSOL Fwd8W2RJ",
+      "Sanctum Stake Pool",
+      "lp-zap"
+    ],
     "solRecurringCapLamports": "500000000",
     "solRecurringCapUi": "0.5 SOL / 24h",
     "sessionDurationLabel": "24h",
@@ -129,16 +149,25 @@
     "category": "rpc",
     "embeddable": true,
     "chain": "solana",
-    "verifiedPrograms": true,
-    "programIds": ["HKiSnPXaozmjKS3LavS4ic6w5JghC15gQKX7RYAwC24V"],
-    "programLabels": ["Holosol Program"],
-    "destinationAllowlist": ["EimgziyPcdpPeQArPdAf1FBLh8G4Mtw8payWdEaXn7cv"],
+    "verifiedPrograms": false,
+    "programIds": [],
+    "programLabels": [],
+    "destinationAllowlist": [
+      "EimgziyPcdpPeQArPdAf1FBLh8G4Mtw8payWdEaXn7cv"
+    ],
     "solRecurringCapLamports": "50000000",
     "solRecurringCapUi": "0.05 SOL / 24h",
     "sessionDurationLabel": "7d",
     "author": "holosol",
     "description": "x402 prepaid RPC credits scoped strictly to Holosol Treasury.",
-    "status": "prod"
+    "status": "prod",
+    "unavailablePrograms": [
+      {
+        "name": "doublemint",
+        "available": false,
+        "message": "coming back again soon"
+      }
+    ]
   },
   {
     "id": "starswar",
@@ -151,8 +180,12 @@
     "embeddable": true,
     "chain": "solana",
     "verifiedPrograms": true,
-    "programIds": ["Hbu4EByGc17GxHYyiazxDMvtL6VvKxV4aRsZW95uzfu7"],
-    "programLabels": ["StarsWar (Hbu4EByG)"],
+    "programIds": [
+      "Hbu4EByGc17GxHYyiazxDMvtL6VvKxV4aRsZW95uzfu7"
+    ],
+    "programLabels": [
+      "StarsWar (Hbu4EByG)"
+    ],
     "solRecurringCapLamports": "250000000",
     "solRecurringCapUi": "0.25 SOL / 24h",
     "sessionDurationLabel": "24h",
@@ -174,18 +207,30 @@
     "programIds": [
       "ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ",
       "62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP",
-      "9ThRixp46TwtAhjxn2apyojMogQr3vvXUCBCsNrhFSgC",
       "Fwd8W2RJ3ptGutucK1aTUYfe8iXj37WtjQBzUx7awF9K",
       "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
       "SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY"
     ],
-    "programLabels": ["lp-zap", "toroSOL", "9ThRixp4", "Fwd8W2RJ", "Orca Whirlpool", "Sanctum Stake Pool"],
+    "programLabels": [
+      "lp-zap",
+      "toroSOL",
+      "Fwd8W2RJ",
+      "Orca Whirlpool",
+      "Sanctum Stake Pool"
+    ],
     "solRecurringCapLamports": "250000000",
     "solRecurringCapUi": "0.25 SOL / 24h",
     "sessionDurationLabel": "24h",
     "author": "holosol",
     "description": "Atomic multi-leg Solana strategy combos via verified programs.",
-    "status": "prod"
+    "status": "prod",
+    "unavailablePrograms": [
+      {
+        "name": "blender_binary",
+        "available": false,
+        "message": "coming back again soon"
+      }
+    ]
   },
   {
     "id": "pulse",
@@ -200,17 +245,30 @@
     "verifiedPrograms": true,
     "programIds": [
       "62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP",
-      "4GMGc9aorW8GAWhAY3GrskuEX5PWnxwka9XGvYvz8Fvj",
-      "HKiSnPXaozmjKS3LavS4ic6w5JghC15gQKX7RYAwC24V",
       "Fwd8W2RJ3ptGutucK1aTUYfe8iXj37WtjQBzUx7awF9K"
     ],
-    "programLabels": ["toroSOL", "4GMGc9ao", "Holosol", "Fwd8W2RJ"],
+    "programLabels": [
+      "toroSOL",
+      "Fwd8W2RJ"
+    ],
     "solRecurringCapLamports": "100000000",
     "solRecurringCapUi": "0.1 SOL / 24h",
     "sessionDurationLabel": "24h",
     "author": "holosol",
     "description": "Live Holosol & toroSOL protocol pulse actions.",
-    "status": "prod"
+    "status": "prod",
+    "unavailablePrograms": [
+      {
+        "name": "holo_escrow",
+        "available": false,
+        "message": "coming back again soon"
+      },
+      {
+        "name": "doublemint",
+        "available": false,
+        "message": "coming back again soon"
+      }
+    ]
   },
   {
     "id": "blinks",
@@ -343,8 +401,12 @@
     "embeddable": true,
     "chain": "solana",
     "verifiedPrograms": true,
-    "programIds": ["7LHp1cBFPnEMvyLHbbQ9qsXtDby8JdTv1QFrYkcNDPeN"],
-    "programLabels": ["Kash Dash (7LHp1cBF)"],
+    "programIds": [
+      "7LHp1cBFPnEMvyLHbbQ9qsXtDby8JdTv1QFrYkcNDPeN"
+    ],
+    "programLabels": [
+      "Kash Dash (7LHp1cBF)"
+    ],
     "solRecurringCapLamports": "100000000",
     "solRecurringCapUi": "0.1 SOL / 24h",
     "sessionDurationLabel": "24h",
@@ -444,19 +506,36 @@
     "chain": "solana",
     "verifiedPrograms": true,
     "programIds": [
-      "34xEGh8xQdeovFrvP4owSYFsSFWRXyPbfeRe23qHWsbT",
       "8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ",
-      "9ThRixp46TwtAhjxn2apyojMogQr3vvXUCBCsNrhFSgC",
-      "62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP",
-      "4GMGc9aorW8GAWhAY3GrskuEX5PWnxwka9XGvYvz8Fvj"
+      "62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP"
     ],
-    "programLabels": ["34xEGh8x", "8gyrzcYi", "9ThRixp4", "toroSOL", "4GMGc9ao"],
+    "programLabels": [
+      "8gyrzcYi",
+      "toroSOL"
+    ],
     "solRecurringCapLamports": "250000000",
     "solRecurringCapUi": "0.25 SOL / 24h",
     "sessionDurationLabel": "24h",
     "author": "nash",
     "description": "Live Nash trading terminal with verified Solana programs.",
-    "status": "prod"
+    "status": "prod",
+    "unavailablePrograms": [
+      {
+        "name": "blender_venue",
+        "available": false,
+        "message": "coming back again soon"
+      },
+      {
+        "name": "blender_binary",
+        "available": false,
+        "message": "coming back again soon"
+      },
+      {
+        "name": "holo_escrow",
+        "available": false,
+        "message": "coming back again soon"
+      }
+    ]
   },
   {
     "id": "nash-trading",

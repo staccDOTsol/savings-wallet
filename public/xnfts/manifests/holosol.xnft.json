@@ -15,9 +15,14 @@
   "icon": {
     "md": "https://holosol.xyz/favicon.svg"
   },
-  "programIds": [
-    "HKiSnPXaozmjKS3LavS4ic6w5JghC15gQKX7RYAwC24V"
-  ],
+  "programIds": [],
   "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
-  "longDescription": "x402 prepaid RPC credits scoped strictly to Holosol Treasury."
+  "longDescription": "x402 prepaid RPC credits scoped strictly to Holosol Treasury.",
+  "unavailablePrograms": [
+    {
+      "name": "doublemint",
+      "available": false,
+      "message": "coming back again soon"
+    }
+  ]
 }

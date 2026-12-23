@@ -179,7 +179,6 @@ const KNOWN_OUIJA_ENTITIES = [
   { label: "toroSOL Program", category: "program", address: "62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP" },
   { label: "toroSOL Mint (T22)", category: "mint", address: "Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt" },
   { label: "$WIRE Mint (T22)", category: "mint", address: "CafNJDCEJ1cBZzAt6gboYezTmW6RLE4bJr6NrVWopump" },
-  { label: "Holosol Program", category: "program", address: "HKiSnPXaozmjKS3LavS4ic6w5JghC15gQKX7RYAwC24V" },
   { label: "Holosol Treasury", category: "treasury", address: "EimgziyPcdpPeQArPdAf1FBLh8G4Mtw8payWdEaXn7cv" },
   { label: "StarsWar Program", category: "program", address: "Hbu4EByGc17GxHYyiazxDMvtL6VvKxV4aRsZW95uzfu7" },
   { label: "Kash Dash Program", category: "program", address: "7LHp1cBFPnEMvyLHbbQ9qsXtDby8JdTv1QFrYkcNDPeN" },

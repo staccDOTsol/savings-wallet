@@ -111,13 +111,6 @@
       "onion": "vqibvvdkkgjsecjtdzvki4hv74gxbqhov6sdd2veg6h3imwjanh6o5id.onion"
     },
     {
-      "label": "Holosol Program",
-      "category": "program",
-      "address": "HKiSnPXaozmjKS3LavS4ic6w5JghC15gQKX7RYAwC24V",
-      "source": "ecosystem",
-      "onion": "6kde5dtp6tfisypnom4yegr6ncxq37jyajvnzrqoby76kyfyoftokqad.onion"
-    },
-    {
       "label": "Holosol Treasury",
       "category": "treasury",
       "address": "EimgziyPcdpPeQArPdAf1FBLh8G4Mtw8payWdEaXn7cv",

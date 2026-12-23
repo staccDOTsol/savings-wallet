@@ -382,6 +382,13 @@ describe("app-scopes & N×N module config (adversarial scope-escalation checks)"
     assert.equal(getAppScope("holosol")?.destinationAllowlist?.[0], HOLOSOL_TREASURY);
     assert.equal(getAppScope("stacc-trade")?.verifiedPrograms, false);
 
+    assert.equal(validateAppSessionRequest("holosol", "https://holosol.xyz").ok, false);
+    const retired = new Set(["HirHjxmZgxUyigcAPQQVwhu2Q1JxSAtxPcjhHfUKdBkM", "4GMGc9aorW8GAWhAY3GrskuEX5PWnxwka9XGvYvz8Fvj", "GWgQadxuMpB5J488acr45a2G4AiKiwhTuD1J1WZayq1v", "9ThRixp46TwtAhjxn2apyojMogQr3vvXUCBCsNrhFSgC", "34xEGh8xQdeovFrvP4owSYFsSFWRXyPbfeRe23qHWsbT", "HKiSnPXaozmjKS3LavS4ic6w5JghC15gQKX7RYAwC24V", "2wC42SyLrdC5xSXsuUPzx6tPFaA8dTR7EPiAreeo7cbf"]);
+    for (const scope of APP_SCOPES) {
+      assert.equal(scope.programIds.length, scope.programLabels.length);
+      assert.ok(scope.programIds.every(id => !retired.has(id)));
+    }
+
     // Adversarial: reject arbitrary unknown appId
     const bad = validateAppSessionRequest("evil-drain-app", "https://evil.example");
     assert.equal(bad.ok, false);

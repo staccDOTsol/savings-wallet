@@ -17,10 +17,20 @@
   },
   "programIds": [
     "62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP",
-    "4GMGc9aorW8GAWhAY3GrskuEX5PWnxwka9XGvYvz8Fvj",
-    "HKiSnPXaozmjKS3LavS4ic6w5JghC15gQKX7RYAwC24V",
     "Fwd8W2RJ3ptGutucK1aTUYfe8iXj37WtjQBzUx7awF9K"
   ],
   "xnftProgramId": "xnft5aaToUM4UFETUQfj7NUDUBdvYHTVhNFThEYTm55",
-  "longDescription": "Live Holosol & toroSOL protocol pulse actions."
+  "longDescription": "Live Holosol & toroSOL protocol pulse actions.",
+  "unavailablePrograms": [
+    {
+      "name": "holo_escrow",
+      "available": false,
+      "message": "coming back again soon"
+    },
+    {
+      "name": "doublemint",
+      "available": false,
+      "message": "coming back again soon"
+    }
+  ]
 }

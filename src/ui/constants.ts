@@ -105,7 +105,7 @@ export const PROGRAM_LABELS: Record<string, string> = {
   [LP_ZAP_PROGRAM_ID]: "lp-zap",
   "62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP": "toroSOL",
   SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY: "Sanctum Stake",
-  HKiSnPXaozmjKS3LavS4ic6w5JghC15gQKX7RYAwC24V: "Holosol",
+  HKiSnPXaozmjKS3LavS4ic6w5JghC15gQKX7RYAwC24V: "Doublemint · coming back again soon",
   [ORCA_WHIRLPOOL_PROGRAM_ID]: "Orca Whirlpool",
   [JUPITER_V6_PROGRAM_ID]: "Jupiter v6",
   [TOKEN_PROGRAM_ID]: "SPL Token",

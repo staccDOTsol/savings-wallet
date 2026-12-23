@@ -120,6 +120,8 @@ const DEFAULT_APP_SCOPES: AppScopeItem[] = APP_SCOPES.map((s) => ({
   sessionHours: s.sessionDurationLabel === "7d" ? 168 : 24,
   programs: s.destinationAllowlist ? [...s.programIds, ...s.destinationAllowlist] : [...s.programIds],
   note: s.note,
+  unavailablePrograms: s.unavailablePrograms,
+  available: !(s.unavailablePrograms?.length && !s.programIds.length),
 }));
 
 function isSafeRpcUrl(url: string): boolean {
@@ -1151,7 +1153,7 @@ export function App({ mode }: AppProps) {
   const handleGrantApp = async (appId: string) => {
     if (!swigState.deployed) return;
     const scope = appScopes.find((s) => s.appId === appId);
-    if (!scope) return;
+    if (!scope || scope.available === false || !validateAppSessionRequest(appId, scope.origin).ok) return;
     setRulesError(null);
     try {
       const sessionKp = Keypair.generate();
