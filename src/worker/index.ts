@@ -442,6 +442,12 @@ function renderPrivacyHtml(origin: string): string {
 </html>`;
 }
 
+// A conditional ASSETS request can hit the browser's cached representation.
+// 304 is outside Response.ok. Forward it with the same route headers as a 200.
+function isAssetHit(res: Response): boolean {
+  return res.ok || res.status === 304;
+}
+
 function withHeaders(res: Response, extra: Record<string, string>): Response {
   const headers = new Headers(res.headers);
   for (const [k, v] of Object.entries(extra)) {
@@ -741,7 +747,7 @@ export default {
 
     if (path === "/swig-pwa-kit.js") {
       const asset = await env.ASSETS.fetch(request);
-      if (asset.ok) {
+      if (isAssetHit(asset)) {
         return withHeaders(asset, {
           ...CORS_HEADERS,
           "content-type": "application/javascript; charset=utf-8",
@@ -753,7 +759,7 @@ export default {
 
     if (path === "/favicon.svg") {
       const asset = await env.ASSETS.fetch(request);
-      if (asset.ok) {
+      if (isAssetHit(asset)) {
         return withHeaders(asset, {
           ...BASE_HEADERS,
           "content-type": "image/svg+xml; charset=utf-8",
@@ -765,7 +771,7 @@ export default {
 
     if (path === "/manifest.webmanifest") {
       const asset = await env.ASSETS.fetch(request);
-      if (asset.ok) {
+      if (isAssetHit(asset)) {
         return withHeaders(asset, {
           ...BASE_HEADERS,
           "content-type": "application/manifest+json; charset=utf-8",
@@ -781,7 +787,7 @@ export default {
         headers: request.headers,
       });
       const asset = await env.ASSETS.fetch(regReq);
-      if (asset.ok) {
+      if (isAssetHit(asset)) {
         return withHeaders(asset, {
           ...CORS_HEADERS,
           "content-type": "application/json; charset=utf-8",
@@ -797,7 +803,7 @@ export default {
         headers: request.headers,
       });
       const asset = await env.ASSETS.fetch(regReq);
-      if (asset.ok) {
+      if (isAssetHit(asset)) {
         return withHeaders(asset, {
           ...CORS_HEADERS,
           "content-type": "application/json; charset=utf-8",
@@ -1007,7 +1013,7 @@ export default {
         headers: request.headers,
       });
       const asset = await env.ASSETS.fetch(regReq);
-      if (asset.ok) {
+      if (isAssetHit(asset)) {
         return withHeaders(asset, {
           ...CORS_HEADERS,
           "content-type": "application/json; charset=utf-8",
@@ -1025,7 +1031,7 @@ export default {
       (path.startsWith("/xnfts/manifests/") && path.endsWith(".xnft.json") && !path.includes(".."))
     ) {
       const asset = await env.ASSETS.fetch(request);
-      if (asset.ok) {
+      if (isAssetHit(asset)) {
         const ct = path.endsWith(".md")
           ? "text/markdown; charset=utf-8"
           : "application/json; charset=utf-8";
@@ -1040,7 +1046,7 @@ export default {
 
     if (path === "/extension-stores.json") {
       const asset = await env.ASSETS.fetch(request);
-      if (asset.ok) {
+      if (isAssetHit(asset)) {
         return withHeaders(asset, {
           ...CORS_HEADERS,
           "content-type": "application/json; charset=utf-8",
@@ -1065,7 +1071,7 @@ export default {
         headers: request.headers,
       });
       const asset = await env.ASSETS.fetch(targetReq);
-      if (asset.ok) {
+      if (isAssetHit(asset)) {
         return withHeaders(asset, {
           ...CORS_HEADERS,
           "content-type": "application/zip",
@@ -1077,7 +1083,7 @@ export default {
     }
 
     const assetRes = await env.ASSETS.fetch(request);
-    if (assetRes.ok) {
+    if (isAssetHit(assetRes)) {
       const extra: Record<string, string> = { ...BASE_HEADERS };
       if (path === "/" || path === "/index.html") {
         extra.link = discoveryLinkHeader(origin);
@@ -1098,7 +1104,7 @@ export default {
         headers: request.headers,
       });
       const fallback = await env.ASSETS.fetch(indexReq);
-      if (fallback.ok) {
+      if (isAssetHit(fallback)) {
         return withHeaders(fallback, {
           ...BASE_HEADERS,
           link: discoveryLinkHeader(origin),
