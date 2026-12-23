@@ -97,7 +97,7 @@ function makeBaseManifest() {
     manifest_version: 3,
     name: "Savings Wallet",
     short_name: "Savings",
-    version: "1.0.25",
+    version: JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version,
     description:
       "Non-custodial Solana wallet with TransactionV1 (0x81), pre-sign sim, xNFT launcher, and AllDomains/SNS/Tor tools.",
     permissions: ["storage"],
@@ -237,7 +237,8 @@ const EXCLUDED_SOURCE_DIRS = new Set([
 
 function shouldExcludeSource(rel, isDir) {
   const base = path.posix.basename(rel);
-  if (isDir && EXCLUDED_SOURCE_DIRS.has(rel)) return true;
+  // A linked worktree has a .git file containing an absolute path.
+  if (base === ".git" || (isDir && EXCLUDED_SOURCE_DIRS.has(base))) return true;
   if (base === ".DS_Store" || base.startsWith(".env") || base.endsWith(".log")) return true;
   if (!isDir && /^public\/[^/]+\.zip$/i.test(rel)) return true;
   return false;
@@ -269,6 +270,8 @@ async function main() {
       }
     }
   }
+
+  fs.copyFileSync(path.join(ROOT, "THIRD-PARTY-NOTICES.txt"), path.join(DIST_EXT, "THIRD-PARTY-NOTICES.txt"));
 
   // Generate icons inside dist-ext/icons/
   const iconDir = path.join(DIST_EXT, "icons");
@@ -400,7 +403,8 @@ async function main() {
         id: "swig-wallet@lping.fun",
         strict_min_version: "140.0",
         data_collection_permissions: {
-          required: ["none"],
+          required: ["financialAndPaymentInfo"],
+          optional: ["websiteContent"],
         },
       },
       gecko_android: {

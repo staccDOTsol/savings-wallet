@@ -1,5 +1,5 @@
 // Universal Solana CA hyperlink + X $cashtag ("moneything") override + live hover chart popover.
-// Default ON (toggleable in Modules -> "CA Links & Charts" via chrome.storage.local).
+// Off until enabled in Modules, including upgrades from the old default-on setting.
 // Zero innerHTML, zero remote scripts, closed Shadow DOM so host CSS never collides.
 
 import type { TokenIntelItem, TokenIntelResponse } from "../core/protocol.ts";
@@ -8,7 +8,52 @@ import { decodeBase58, SOL_MINT } from "../core/codec.ts";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const extApi: typeof chrome = (globalThis as any).browser ?? (globalThis as any).chrome;
 
-const CA_LINKS_STORAGE_KEY = "swig_lping_ca_links_v1";
+// A legacy `true` predates the page-data disclosure and is not consent.
+export const CA_LINKS_STORAGE_KEY = "swig_lping_ca_links_opt_in_v2";
+export type DataPermissions = chrome.permissions.Permissions & { data_collection?: string[] };
+const pageData: DataPermissions = { data_collection: ["websiteContent"] };
+
+// Only call from extension pages or the background. Content scripts cannot
+// inspect optional permissions, so the background rechecks every lookup.
+export async function hasCaLinksPermission(): Promise<boolean> {
+  const url = extApi.runtime.getURL("");
+  if (url.startsWith("chrome-extension:")) return true;
+  if (!url.startsWith("moz-extension:")) return false;
+  const grants: DataPermissions = await extApi.permissions.getAll();
+  return grants.data_collection?.includes("websiteContent") === true;
+}
+
+export async function loadCaLinksEnabled(): Promise<boolean> {
+  const stored = await extApi.storage.local.get(CA_LINKS_STORAGE_KEY);
+  return stored[CA_LINKS_STORAGE_KEY] === true && await hasCaLinksPermission();
+}
+
+export async function setCaLinksConsent(enable: boolean): Promise<void> {
+  const firefox = extApi.runtime.getURL("").startsWith("moz-extension:");
+  // Firefox requires request() to run directly in the click handler.
+  if (enable && firefox && !await extApi.permissions.request(pageData)) {
+    throw new Error("Website access declined");
+  }
+  const result = await extApi.runtime.sendMessage({ type: "swig:setCaLinks", enabled: enable });
+  if (result?.caLinksEnabled !== enable) throw new Error("Setting not saved");
+  if (!enable && firefox && await hasCaLinksPermission()) {
+    await extApi.permissions.remove(pageData);
+    if (await hasCaLinksPermission()) throw new Error("Permission still granted");
+  }
+}
+
+export function watchCaLinksConsent(update: () => void): () => void {
+  const changed = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+    if (area === "local" && CA_LINKS_STORAGE_KEY in changes) update();
+  };
+  extApi.storage.onChanged.addListener(changed);
+  extApi.permissions.onRemoved.addListener(update);
+  return () => {
+    extApi.storage.onChanged.removeListener(changed);
+    extApi.permissions.onRemoved.removeListener(update);
+  };
+}
+
 const BASE58_RE = /\b([1-9A-HJ-NP-Za-km-z]{32,44})\b/g;
 const TICKER_FROM_HREF_RE = /[?&]q=%24([A-Za-z][A-Za-z0-9_]{0,14})(?:&|$)/i;
 const SKIP_TAGS = new Set([
@@ -262,7 +307,9 @@ export function initCaLinkifier(): void {
   if (!/^https?:$/i.test(window.location.protocol)) return;
 
   const isX = host === "x.com" || host.endsWith(".x.com") || host === "twitter.com" || host.endsWith(".twitter.com");
-  let enabled = true;
+  let enabled = false;
+  // Callback-style messaging uses Firefox's chrome namespace.
+  const runtime = globalThis.chrome?.runtime ?? extApi.runtime;
   let injectedStyle: HTMLStyleElement | null = null;
   let observer: MutationObserver | null = null;
   let scanTimer: number | null = null;
@@ -278,17 +325,18 @@ export function initCaLinkifier(): void {
   const clientCache = new Map<string, { ts: number; data: TokenIntelResponse }>();
   const mintVerdicts = new Map<string, boolean>();
   const inflightChecks = new Set<string>();
+  const linkTitles = new WeakMap<HTMLAnchorElement, string | null>();
 
   function requestMintCheck(addrs: string[], onDone: () => void) {
     const missing = addrs.filter((a) => !mintVerdicts.has(a) && !inflightChecks.has(a));
     if (missing.length === 0) return;
     missing.forEach((a) => inflightChecks.add(a));
     try {
-      extApi.runtime.sendMessage(
+      runtime.sendMessage(
         { type: "swig:checkMints", addresses: missing },
         (resp: { ok?: boolean; mints?: Record<string, boolean> } | undefined) => {
           missing.forEach((a) => inflightChecks.delete(a));
-          if (extApi.runtime.lastError || !resp?.mints) return;
+          if (runtime.lastError || !enabled || !resp?.mints) return;
           let anyTrue = false;
           for (const [k, v] of Object.entries(resp.mints)) {
             mintVerdicts.set(k, Boolean(v));
@@ -597,10 +645,10 @@ export function initCaLinkifier(): void {
         qLeft.textContent = "Quoting…";
         qLeft.className = "";
         try {
-          extApi.runtime.sendMessage(
+          runtime.sendMessage(
             { type: "swig:quickQuote", outputMint: item.mint, amountLamports: selLamports },
             (resp: { ok?: boolean; route?: string; priceImpactPct?: number | null; error?: string } | undefined) => {
-              if (extApi.runtime.lastError || !resp?.ok) {
+              if (runtime.lastError || !resp?.ok) {
                 qLeft.textContent = resp?.error || "Route unavailable";
                 qLeft.className = "q-err";
                 return;
@@ -641,7 +689,7 @@ export function initCaLinkifier(): void {
         swapBtn.disabled = true;
         swapBtn.textContent = "Opening Savings Wallet…";
         try {
-          extApi.runtime.sendMessage(
+          runtime.sendMessage(
             { type: "swig:quickTrade", outputMint: item.mint, amountLamports: selLamports, inBps: 45 },
             (resp: { ok?: boolean; result?: { signature?: string; slot?: number; solscanUrl?: string }; error?: string } | undefined) => {
               swapBtn.disabled = false;
@@ -707,11 +755,11 @@ export function initCaLinkifier(): void {
     if (hit && Date.now() - hit.ts < 30_000) return Promise.resolve(hit.data);
     return new Promise((resolve) => {
       try {
-        extApi.runtime.sendMessage(
+        runtime.sendMessage(
           { type: "swig:tokenIntel", mint, symbol },
           (resp: TokenIntelResponse | undefined) => {
-            const err = extApi.runtime.lastError;
-            if (err || !resp) {
+            const err = runtime.lastError;
+            if (err || !enabled || !resp?.items) {
               resolve({ ok: false, query: mint ?? symbol ?? "", kind: mint ? "mint" : "symbol", items: [], error: "Token lookup unavailable" });
               return;
             }
@@ -770,6 +818,7 @@ export function initCaLinkifier(): void {
         if (!ticker) continue;
         a.dataset.lpingTicker = ticker;
         const known = FAST_TICKER_MAP[ticker];
+        linkTitles.set(a, a.getAttribute("title"));
         a.removeAttribute("title");
         attachHoverHandlers(a, undefined, ticker);
         // Warm cache in background so hovering $cashtag pops instantaneously!
@@ -853,6 +902,7 @@ export function initCaLinkifier(): void {
         a.target = "_blank";
         a.rel = "noopener noreferrer";
         a.dataset.lpingCa = candidate;
+        linkTitles.set(a, null);
         a.textContent = candidate;
         attachHoverHandlers(a, candidate, undefined);
         // Warm cache in background so hover is instant!
@@ -889,6 +939,26 @@ export function initCaLinkifier(): void {
     hidePopover(true);
     observer?.disconnect();
     observer = null;
+    if (scanTimer) window.clearTimeout(scanTimer);
+    scanTimer = null;
+    injectedStyle?.remove();
+    injectedStyle = null;
+    popHost?.remove();
+    popHost = popRoot = cardEl = null;
+    mintVerdicts.clear();
+    inflightChecks.clear();
+    clientCache.clear();
+    for (const anchor of document.querySelectorAll<HTMLAnchorElement>("a[data-lping-ca], a[data-lping-ticker]")) {
+      if (!linkTitles.has(anchor)) continue;
+      if (anchor.dataset.lpingCa) {
+        anchor.replaceWith(document.createTextNode(anchor.textContent ?? ""));
+      } else {
+        const title = linkTitles.get(anchor);
+        if (title != null && !anchor.hasAttribute("title")) anchor.title = title;
+        delete anchor.dataset.lpingTicker;
+      }
+      linkTitles.delete(anchor);
+    }
   }
 
   // Capture-phase click override on X $cashtag links so we supersede X's moneything!
@@ -915,19 +985,24 @@ export function initCaLinkifier(): void {
     if (e.key === "Escape" && pinned) hidePopover(true);
   });
 
-  // Read initial preference (DEFAULT ON!) and react live to toggles
+  // If a revocation arrives during the initial read, the event takes priority.
+  let changed = false;
+  function applyPreference(value: unknown) {
+    if (enabled === (value === true)) return;
+    enabled = value === true;
+    if (enabled) start();
+    else stop();
+  }
   try {
-    extApi.storage?.local?.get?.([CA_LINKS_STORAGE_KEY], (res: Record<string, unknown>) => {
-      enabled = res?.[CA_LINKS_STORAGE_KEY] !== false;
-      if (enabled) start();
-    });
-    extApi.storage?.onChanged?.addListener?.((changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+    extApi.storage.onChanged.addListener((changes, area) => {
       if (area !== "local" || !(CA_LINKS_STORAGE_KEY in changes)) return;
-      enabled = changes[CA_LINKS_STORAGE_KEY].newValue !== false;
-      if (enabled) start();
-      else stop();
+      changed = true;
+      applyPreference(changes[CA_LINKS_STORAGE_KEY].newValue);
     });
+    void extApi.storage.local.get(CA_LINKS_STORAGE_KEY).then((res) => {
+      if (!changed) applyPreference(res[CA_LINKS_STORAGE_KEY]);
+    }).catch(() => { if (!changed) applyPreference(false); });
   } catch {
-    start();
+    applyPreference(false);
   }
 }

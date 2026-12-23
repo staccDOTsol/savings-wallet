@@ -3,6 +3,7 @@
 
 export const EXT_BRIDGE_CHANNEL = "swig-lping-wallet-v1";
 export const EXT_WALLET_NAME = "Savings Wallet";
+export const BRIDGE_TIMEOUT_MS = 180_000;
 export const EXT_STORAGE_SESSION_KEY = "swig_lping_unlocked_session"; // chrome.storage.session / memory only
 export const EXT_STORAGE_CONNECTED_ORIGINS_KEY = "swig_lping_origins_v1";
 export const EXT_STORAGE_APPROVALS_KEY = "swig_lping_approvals_v1";
@@ -22,12 +23,30 @@ export interface PendingApproval {
   kind: ApprovalKind;
   origin: string;
   createdAt: number;
+  expectedAccount?: string;
+  expectedPayer?: string;
+  internalTrade?: true;
   /** Base64 wire transactions (1+ for signAllTransactions) */
   txsBase64?: string[];
   /** Base64 message bytes for signMessage */
   messageBase64?: string;
   /** App ID requested for scoped Swig session key preset */
   appId?: string;
+}
+
+export function withinBridgeTimeout(createdAt: number, now: number): boolean {
+  const age = now - createdAt;
+  return age >= 0 && age < BRIDGE_TIMEOUT_MS;
+}
+
+/** A popup must still correspond to the same live, unexpired connection request. */
+export function currentConnection(
+  shown: Pick<PendingApproval, "id" | "origin" | "createdAt">,
+  queued: PendingApproval | undefined | null,
+  now: number,
+): boolean {
+  return queued?.kind === "connect" && queued.id === shown.id && queued.origin === shown.origin &&
+    queued.createdAt === shown.createdAt && withinBridgeTimeout(shown.createdAt, now);
 }
 
 export interface BridgeRequest {
@@ -47,6 +66,7 @@ export interface BridgeRequest {
     | "requestAppSession";
   params?: {
     onlyIfTrusted?: boolean;
+    expectedAccount?: string;
     messageBase64?: string;
     txBase64?: string;
     txsBase64?: string[];

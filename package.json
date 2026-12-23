@@ -1,19 +1,16 @@
 {
   "name": "swig-lping-wallet",
-  "version": "1.0.25",
+  "version": "1.0.26",
   "private": true,
   "type": "module",
-  "description": "Swig Wallet (lping Edition) — non-custodial Solana smart wallet powered by Swig (swigypWH…), native SIMD-0385 TransactionV1 (0x81), MV3 extension, PWA, and agent CLI.",
+  "description": "Savings Wallet browser extensions for Chromium and Firefox",
   "scripts": {
-    "dev": "vite --config vite.pwa.config.ts",
-    "build:pwa": "vite build --config vite.pwa.config.ts",
     "build:popup": "vite build --config vite.popup.config.ts",
     "build:ext": "node scripts/build-ext.mjs",
-    "build:worker": "node scripts/build-worker.mjs",
-    "build": "npm run build:pwa && npm run build:popup && npm run build:ext && npm run build:worker",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test src/core/*.test.ts",
-    "validate:xnfts": "node scripts/validate-xnfts.mjs"
+    "validate:xnfts": "node scripts/validate-xnfts.mjs",
+    "build": "npm run build:popup && npm run build:ext"
   },
   "dependencies": {
     "@scure/bip39": "2.5.0",

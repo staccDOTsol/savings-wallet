@@ -36,15 +36,7 @@ function injectInpageScript(): void {
   }
 }
 
-if (document.documentElement) {
-  injectInpageScript();
-} else {
-  document.addEventListener("DOMContentLoaded", injectInpageScript, { once: true });
-}
-
-initCaLinkifier();
-
-window.addEventListener("message", (event: MessageEvent) => {
+window.addEventListener("message", async (event: MessageEvent) => {
   // Reject cross-frame, cross-origin, and spoofed extension messages
   if (event.source !== window) return;
   if (event.origin !== window.location.origin) return;
@@ -53,34 +45,13 @@ window.addEventListener("message", (event: MessageEvent) => {
   if (typeof data.id !== "string" || !data.id || !ALLOWED_METHODS.has(data.method)) return;
 
   try {
-    extApi.runtime.sendMessage(
-      {
-        type: "swig:bridge",
-        origin: window.location.origin,
-        request: data,
-      },
-      (resp: BridgeResponse | undefined) => {
-        const lastErr = extApi.runtime.lastError;
-        const reply: BridgeResponse = lastErr
-          ? {
-              channel: EXT_BRIDGE_CHANNEL,
-              direction: "ext-to-page",
-              id: data.id,
-              ok: false,
-              error: /invalidated/i.test(lastErr.message ?? "")
-                ? "Savings Wallet reloaded — refresh this tab (⌘R)"
-                : lastErr.message || "Extension background unreachable",
-            }
-          : resp ?? {
-              channel: EXT_BRIDGE_CHANNEL,
-              direction: "ext-to-page",
-              id: data.id,
-              ok: false,
-              error: "Empty extension response",
-            };
-        window.postMessage(reply, window.location.origin);
-      },
-    );
+    const reply: BridgeResponse | undefined = await extApi.runtime.sendMessage({
+      type: "swig:bridge",
+      origin: window.location.origin,
+      request: data,
+    });
+    if (!reply) throw new Error("Empty extension response");
+    window.postMessage(reply, window.location.origin);
   } catch (err) {
     window.postMessage(
       {
@@ -97,3 +68,12 @@ window.addEventListener("message", (event: MessageEvent) => {
     );
   }
 });
+
+// Install the bridge before registration can trigger synchronous app callbacks.
+if (document.documentElement) {
+  injectInpageScript();
+} else {
+  document.addEventListener("DOMContentLoaded", injectInpageScript, { once: true });
+}
+
+initCaLinkifier();

@@ -37,6 +37,7 @@ interface ApprovalViewProps {
   rpcUrl: string;
   readOnly?: boolean;
   extLocked?: boolean;
+  setupRequired?: boolean;
   directBroadcastSwig?: boolean;
   confirmedTx?: ConfirmedTxInfo | null;
   originAutoApproved?: boolean;
@@ -101,6 +102,7 @@ export function ApprovalView({
   rpcUrl,
   readOnly = false,
   extLocked = false,
+  setupRequired = false,
   directBroadcastSwig = false,
   confirmedTx = null,
   originAutoApproved = false,
@@ -342,6 +344,22 @@ export function ApprovalView({
     );
   }
 
+  if (setupRequired) {
+    return (
+      <section className="sw-card" aria-label="Wallet setup required">
+        <h1 className="sw-card-title">{request.connection ? "Connect wallet" : "Wallet setup required"}</h1>
+        <div className="sw-well">
+          <span className="sw-section-kicker">Request from</span>
+          <span className="mono" style={{ overflowWrap: "anywhere" }}>{request.origin}</span>
+        </div>
+        <p className="sw-row-sub" style={{ color: "var(--text)", lineHeight: 1.5, whiteSpace: "normal", overflowWrap: "anywhere" }}>
+          Set up Savings Wallet in the toolbar, then reconnect.
+        </p>
+        <button type="button" className="sw-btn sw-btn--primary sw-btn--full" onClick={onReject}>Dismiss request</button>
+      </section>
+    );
+  }
+
   const ctaLabel = readOnly
     ? "Preview Only (Watch Wallet)"
     : busy
@@ -369,20 +387,20 @@ export function ApprovalView({
       <div className="sw-card-head">
         <div style={{ minWidth: 0 }}>
           <h1 className="sw-card-title" style={{ fontSize: 15 }}>
-            {request.kind === "signMessage" ? "Sign Message" : "Review Transaction"}
+            {request.connection ? "Connect wallet" : request.kind === "signMessage" ? "Sign Message" : "Review Transaction"}
           </h1>
-          <div className="sw-row-sub mono" style={{ marginTop: 2, overflow: "hidden", textOverflow: "ellipsis" }}>
+          <div className="sw-row-sub mono" style={{ marginTop: 2, overflowWrap: "anywhere", whiteSpace: "normal" }}>
             {request.origin}
           </div>
         </div>
         <span className={`sw-badge ${request.version === "v1" ? "sw-badge--accent" : ""}`}>
-          {request.kind === "signMessage" ? "Ed25519" : versionBadge}
+          {request.connection ? "Address only" : request.kind === "signMessage" ? "Ed25519" : versionBadge}
         </span>
       </div>
 
       {request.kind === "signMessage" ? (
         <div className="sw-well">
-          <span className="sw-section-kicker">Message</span>
+          <span className="sw-section-kicker">{request.connection ? "Access" : "Message"}</span>
           <div className="mono" style={{ fontSize: 12, wordBreak: "break-word", color: "var(--text)" }}>
             {request.messageText ?? "(binary payload)"}
           </div>
@@ -727,6 +745,13 @@ export function ApprovalView({
         </>
       )}
 
+      {request.expectedAccount && (
+        <div className="sw-well">
+          <span className="sw-section-kicker">Requested account</span>
+          <span className="mono" style={{ fontSize: 12, overflowWrap: "anywhere" }}>{request.expectedAccount}</span>
+        </div>
+      )}
+
       {needsUnlock && !readOnly && (
         <div className="sw-well" style={{ gap: 6 }}>
           <span className="sw-section-kicker">Vault Locked — Unlock in Place</span>
@@ -763,7 +788,7 @@ export function ApprovalView({
               disabled={busy}
               onClick={onSwitchToEoa}
             >
-              Switch to EOA Signer
+              Switch to EOA & cancel request
             </button>
           )}
         </div>
@@ -811,7 +836,7 @@ export function ApprovalView({
             })
           }
         >
-          {ctaLabel}
+          {request.connection && !readOnly ? (busy ? "Connecting…" : needsUnlock ? "Unlock & connect" : "Connect") : ctaLabel}
         </button>
         <button
           type="button"

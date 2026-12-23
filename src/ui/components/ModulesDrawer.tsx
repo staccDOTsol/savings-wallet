@@ -7,6 +7,8 @@ interface ModulesDrawerProps {
   rpcUrl: string;
   autoApprove?: AutoApproveState;
   caLinksEnabled?: boolean;
+  caLinksBusy?: boolean;
+  caLinksError?: string;
   onToggleCaLinks?: (enabled: boolean) => void;
   onToggleEngine: (key: keyof EnginesConfig) => void;
   onToggleModule: (key: keyof ModulesConfig) => void;
@@ -36,7 +38,9 @@ export function ModulesDrawer({
   activeCount,
   rpcUrl,
   autoApprove,
-  caLinksEnabled = true,
+  caLinksEnabled = false,
+  caLinksBusy,
+  caLinksError,
   onToggleCaLinks,
   onToggleEngine,
   onToggleModule,
@@ -117,16 +121,23 @@ export function ModulesDrawer({
             type="button"
             role="switch"
             aria-checked={caLinksEnabled}
+            aria-describedby="ca-links-disclosure"
+            disabled={caLinksBusy}
             className={`sw-toggle-tile ${caLinksEnabled ? "sw-toggle-tile--on" : ""}`}
             style={{ width: "100%" }}
             onClick={() => onToggleCaLinks(!caLinksEnabled)}
           >
             <span className="sw-toggle-meta">
               <span className="sw-toggle-name">CA Links & Hover Charts</span>
-              <span className="sw-toggle-sub">Hyperlink CAs + override X $tags → jup.lping.fun</span>
+              <span className="sw-toggle-sub" role="status">{caLinksBusy ? "Updating…" : caLinksEnabled ? "On" : "Off"}</span>
             </span>
             <span className={`sw-switch ${caLinksEnabled ? "sw-switch--on" : ""}`} aria-hidden="true" />
           </button>
+          <span id="ca-links-disclosure" style={{ fontSize: 12, lineHeight: 1.4 }}>
+            Adds token links and opens charts for X cashtags. Automatically sends possible Solana addresses
+            and tickers from pages you visit to RPC and market data services.
+          </span>
+          {caLinksError && <span role="alert" style={{ color: "var(--danger)", fontSize: 12 }}>{caLinksError}</span>}
         </div>
       )}
 

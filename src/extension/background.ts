@@ -3,7 +3,10 @@
 // queues approvals (`popup.html?approval=<id>`), validates origin + replay + app-scopes.ts!
 
 import "../core/buffer-polyfill.ts";
+import { CA_LINKS_STORAGE_KEY, hasCaLinksPermission, loadCaLinksEnabled, type DataPermissions } from "./ca-linkifier.ts";
+import { checkSigner, checkTransactionAccount, connectedAddress, RECONNECT } from "../core/account-binding.ts";
 import {
+  withinBridgeTimeout,
   EXT_BRIDGE_CHANNEL,
   EXT_STORAGE_CONNECTED_ORIGINS_KEY,
   type ApprovalKind,
@@ -24,6 +27,7 @@ import {
 } from "../core/config.ts";
 import { decodeBase64, encodeBase64 } from "../core/codec.ts";
 import {
+  decodeTxSummary,
   sendAndConfirmWire,
   signMessageWithKeypair,
   signWireTransaction,
@@ -58,7 +62,6 @@ class RetryableApprovalError extends Error {
 
 const SESSION_UNLOCK_KEY = "swig_session_unlock_v1";
 const SIGNER_MODE_KEY = "swig_lping_signer_mode_v1";
-const CA_LINKS_STORAGE_KEY = "swig_lping_ca_links_v1";
 const CANONICAL_SYMBOL_MINTS: Record<string, string> = {
   SOL: "So11111111111111111111111111111111111111112",
   WSOL: "So11111111111111111111111111111111111111112",
@@ -96,7 +99,7 @@ async function handleCheckMints(addresses: string[]): Promise<{ ok: boolean; min
     let values: Array<{ owner?: string; data?: { parsed?: { type?: string } } } | null> | null = null;
     for (const rpcUrl of urls) {
       try {
-        const res = (await fetch(rpcUrl, {
+        const res = (await fetchCaData(rpcUrl, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
@@ -132,13 +135,29 @@ async function handleCheckMints(addresses: string[]): Promise<{ ok: boolean; min
   return { ok: true, mints: out };
 }
 
-async function loadCaLinksEnabled(): Promise<boolean> {
-  try {
-    const res = await extApi.storage.local.get([CA_LINKS_STORAGE_KEY]);
-    return res?.[CA_LINKS_STORAGE_KEY] !== false;
-  } catch {
-    return true;
+// Revocation in about:addons also switches off existing content scripts.
+let lookupSession = new AbortController();
+function cancelCaLookups() {
+  lookupSession.abort();
+  lookupSession = new AbortController();
+  tokenIntelCache.clear();
+  mintCheckCache.clear();
+}
+extApi.permissions?.onRemoved?.addListener((removed: DataPermissions) => {
+  if (removed.data_collection?.includes("websiteContent")) {
+    cancelCaLookups();
+    void extApi.storage.local.set({ [CA_LINKS_STORAGE_KEY]: false }).catch(() => {});
   }
+});
+
+// Re-check on follow-up requests, including RPC fallbacks after a timeout.
+async function fetchCaData(url: string, options: RequestInit): Promise<Response> {
+  const { signal } = lookupSession;
+  if (!await loadCaLinksEnabled()) throw new Error("Page lookups are off");
+  return fetch(url, {
+    ...options,
+    signal: options.signal ? AbortSignal.any([signal, options.signal]) : signal,
+  });
 }
 
 interface DexPair {
@@ -182,7 +201,7 @@ async function fetchGeckoOhlcv(pairAddress: string | null): Promise<number[]> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 1100);
   try {
-    const res = await fetch(
+    const res = await fetchCaData(
       `https://api.geckoterminal.com/api/v2/networks/solana/pools/${pairAddress}/ohlcv/hour?limit=24`,
       { signal: ctrl.signal, headers: { accept: "application/json" } },
     );
@@ -226,7 +245,7 @@ async function fetchTokenIntel(mint?: string, symbol?: string): Promise<TokenInt
     }
 
     const resps = await Promise.all(
-      urls.map((u) => fetch(u, { headers: { accept: "application/json" } }).then((r) => (r.ok ? r.json() : { pairs: [] })).catch(() => ({ pairs: [] }))),
+      urls.map((u) => fetchCaData(u, { headers: { accept: "application/json" } }).then((r) => (r.ok ? r.json() : { pairs: [] })).catch(() => ({ pairs: [] }))),
     );
     const allPairs: DexPair[] = [];
     for (const r of resps) {
@@ -267,7 +286,7 @@ async function fetchTokenIntel(mint?: string, symbol?: string): Promise<TokenInt
     const [primaryOhlcv, metaMap] = await Promise.all([
       fetchGeckoOhlcv(primaryPairAddr),
       missingLogoMints.length > 0
-        ? fetch(`https://wallet.lping.fun/api/token-meta?mints=${encodeURIComponent(missingLogoMints.join(","))}`, {
+        ? fetchCaData(`https://wallet.lping.fun/api/token-meta?mints=${encodeURIComponent(missingLogoMints.join(","))}`, {
             headers: { accept: "application/json" },
             signal: AbortSignal.timeout(1_200),
           })
@@ -318,7 +337,7 @@ async function fetchTokenIntel(mint?: string, symbol?: string): Promise<TokenInt
       let accLamports = 0;
       let accExec = false;
       try {
-        const rpcRes = (await fetch(cfg.rpcUrl, {
+        const rpcRes = (await fetchCaData(cfg.rpcUrl, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
@@ -346,7 +365,7 @@ async function fetchTokenIntel(mint?: string, symbol?: string): Promise<TokenInt
       if (isTokenMint) {
         // Fallback to Jupiter v2 token search (catches LSTs like toroSOL & T22 mints DexScreener skips!)
         try {
-          const jRes = await fetch(`https://lite-api.jup.ag/tokens/v2/search?query=${encodeURIComponent(cleanMint)}`, {
+          const jRes = await fetchCaData(`https://lite-api.jup.ag/tokens/v2/search?query=${encodeURIComponent(cleanMint)}`, {
             headers: { accept: "application/json" },
             signal: AbortSignal.timeout(4_500),
           });
@@ -798,9 +817,25 @@ function enqueueApproval(approval: PendingApproval): Promise<BridgeResponse> {
     const entry: PendingEntry = { approval, resolve };
     pendingApprovals.set(approval.id, entry);
     void openApprovalWindow(approval.id).then((winId) => {
+      if (winId === undefined) {
+        pendingApprovals.delete(approval.id);
+        resolve(makeReply(approval.id, false, undefined, "Could not open Savings Wallet. Retry the request."));
+        return;
+      }
       entry.windowId = winId;
     });
   });
+}
+
+// Recheck after asynchronous simulation/approval. The public Swig address alone
+// does not identify the underlying account that pays and signs.
+async function verifySelection(approval: PendingApproval): Promise<void> {
+  const [mode, origins] = await Promise.all([loadSignerMode(), getConnectedOrigins()]);
+  if (!approval.internalTrade && !origins.includes(approval.origin)) throw new Error(RECONNECT);
+  const payer = vault.isUnlocked ? vault.getActiveAccount().pubkey : (await vault.getPublicPreview())?.activePubkey;
+  checkSigner(approval.expectedAccount, mode, payer, approval.kind === "signMessage");
+  if (!payer || (approval.expectedPayer && approval.expectedPayer !== payer)) throw new Error(RECONNECT);
+  approval.expectedPayer = payer;
 }
 
 async function executeApprovedAction(
@@ -818,10 +853,7 @@ async function executeApprovedAction(
 
   if (approval.kind === "connect") {
     await addConnectedOrigin(approval.origin);
-    const connectPk =
-      signerMode.mode === "swig" && signerMode.swigWalletAddress
-        ? signerMode.swigWalletAddress
-        : active.pubkey;
+    const connectPk = connectedAddress(signerMode, active.pubkey);
     return { publicKey: connectPk, swigAddress: signerMode.swigAddress ?? active.swigAddress ?? null };
   }
 
@@ -840,6 +872,8 @@ async function executeApprovedAction(
     };
   }
 
+  await verifySelection(approval);
+  if (active.pubkey !== approval.expectedPayer) throw new Error(RECONNECT);
   const keypair = vault.getActiveKeypair();
 
   if (approval.kind === "signMessage") {
@@ -863,6 +897,7 @@ async function executeApprovedAction(
         inBps: autoSaveOpts?.inBps ?? 45,
         origin: approval.origin,
       });
+      await verifySelection(approval);
       let s = await signWireTransaction(wrapped.wireBytes, keypair);
       for (const es of wrapped.extraSigners) s = await signWireTransaction(s, es);
       if (wrapped.wrappedInSwig) {
@@ -872,6 +907,7 @@ async function executeApprovedAction(
           );
         }
         // dApps like jup.ag reject modified messageBytes on signTransaction; broadcast Swig signV2 directly!
+        await verifySelection(approval);
         const sent = await sendAndConfirmWire(s, cfg.rpcUrl);
         return {
           directBroadcast: true,
@@ -898,8 +934,10 @@ async function executeApprovedAction(
       inBps: autoSaveOpts?.inBps ?? 45,
       origin: approval.origin,
     });
+    await verifySelection(approval);
     let signed = await signWireTransaction(wrapped.wireBytes, keypair);
     for (const es of wrapped.extraSigners) signed = await signWireTransaction(signed, es);
+    await verifySelection(approval);
     const sent = await sendAndConfirmWire(signed, cfg.rpcUrl);
     return {
       signature: sent.signature,
@@ -917,33 +955,37 @@ async function handleBridgeRequest(origin: string, req: BridgeRequest): Promise<
     return makeReply(req.id, false, undefined, "Invalid sender origin");
   }
 
-  await ensureSessionRestored();
-
   if (req.method === "getStatus") {
-    const hasVault = await vault.exists();
-    const preview = await vault.getPublicPreview();
-    const origins = await getConnectedOrigins();
+    const [hasVault, origins] = await Promise.all([vault.exists(), getConnectedOrigins()]);
+    const connected = origins.includes(origin);
+    const payer = connected && vault.isUnlocked ? vault.getActiveAccount().pubkey : null;
     return makeReply(req.id, true, {
       hasVault,
       unlocked: vault.isUnlocked,
-      connected: origins.includes(origin),
-      activePubkey: vault.isUnlocked ? vault.getActiveAccount().pubkey : preview?.activePubkey ?? null,
+      connected,
+      activePubkey: payer ? connectedAddress(await loadSignerMode(), payer) : null,
     });
   }
 
   if (req.method === "disconnect") {
     await removeConnectedOrigin(origin);
+    for (const [id, entry] of pendingApprovals) {
+      if (entry.approval.origin !== origin || entry.inFlight) continue;
+      pendingApprovals.delete(id);
+      markApprovalResolved(id);
+      entry.resolve(makeReply(id, false, undefined, RECONNECT));
+      if (entry.windowId !== undefined) void extApi.windows.remove(entry.windowId).catch(() => {});
+    }
     return makeReply(req.id, true, { disconnected: true });
   }
+
+  await ensureSessionRestored();
 
   if (req.method === "connect") {
     const origins = await getConnectedOrigins();
     if (origins.includes(origin) && vault.isUnlocked) {
       const sm = await loadSignerMode();
-      const connectPk =
-        sm.mode === "swig" && sm.swigWalletAddress
-          ? sm.swigWalletAddress
-          : vault.getActiveAccount().pubkey;
+      const connectPk = connectedAddress(sm, vault.getActiveAccount().pubkey);
       return makeReply(req.id, true, {
         publicKey: connectPk,
         swigAddress: sm.swigAddress ?? vault.getActiveAccount().swigAddress ?? null,
@@ -1002,7 +1044,9 @@ async function handleBridgeRequest(origin: string, req: BridgeRequest): Promise<
     kind,
     origin,
     createdAt: Date.now(),
+    expectedAccount: req.params?.expectedAccount,
   };
+  await verifySelection(approval);
 
   if (kind === "signMessage") {
     if (!req.params?.messageBase64) return makeReply(req.id, false, undefined, "Missing messageBase64");
@@ -1016,6 +1060,12 @@ async function handleBridgeRequest(origin: string, req: BridgeRequest): Promise<
     const b64 = req.params?.txBase64 ?? req.params?.txsBase64?.[0];
     if (!b64) return makeReply(req.id, false, undefined, "Missing txBase64");
     approval.txsBase64 = [b64];
+  }
+
+  for (const encoded of approval.txsBase64 ?? []) {
+    checkTransactionAccount(
+      approval.expectedAccount, approval.expectedPayer, decodeTxSummary(decodeBase64(encoded)), SWIG_PROGRAM_ID,
+    );
   }
 
   // Sim-gated Backpack-style auto-approve for tx signing (NEVER skips simulateTx!).
@@ -1055,6 +1105,7 @@ async function handleBridgeRequest(origin: string, req: BridgeRequest): Promise<
     }
   }
 
+  await verifySelection(approval);
   return enqueueApproval(approval).then((res) => ({ ...res, id: req.id }));
 }
 
@@ -1065,7 +1116,7 @@ async function getBackgroundState(): Promise<PopupBackgroundState> {
   autoLockMinutes = cfg.autoLockMinutes;
   const origins = await getConnectedOrigins();
   const sm = await loadSignerMode();
-  const caLinksEnabled = await loadCaLinksEnabled();
+  const caLinksEnabled = await loadCaLinksEnabled().catch(() => false);
   return {
     hasVault,
     unlocked: vault.isUnlocked,
@@ -1090,7 +1141,7 @@ async function fetchQuickQuote(outputMint: string, amountLamports: string) {
   }
   if (outputMint === SOL_MINT) return { ok: false, error: "Choose a non-SOL token" };
   try {
-    const q = (await fetch(
+    const q = (await fetchCaData(
       `https://lite-api.jup.ag/swap/v1/quote?inputMint=${SOL_MINT}&outputMint=${encodeURIComponent(outputMint)}&amount=${amountLamports}&slippageBps=150`,
       { headers: { accept: "application/json" } },
     ).then((r) => r.json())) as {
@@ -1136,7 +1187,7 @@ async function handleQuickTrade(outputMint: string, amountLamports: string, inBp
     return { ok: false, error: qRes.error || "No route" };
   }
   const cfg = await loadWalletConfig(vaultStorage);
-  const si = (await fetch("https://lite-api.jup.ag/swap/v1/swap-instructions", {
+  const si = (await fetchCaData("https://lite-api.jup.ag/swap/v1/swap-instructions", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -1161,7 +1212,7 @@ async function handleQuickTrade(outputMint: string, amountLamports: string, inBp
     toRaw(si.swapInstruction),
     ...(si.cleanupInstruction ? [toRaw(si.cleanupInstruction)] : []),
   ];
-  const bhResp = (await fetch(cfg.rpcUrl, {
+  const bhResp = (await fetchCaData(cfg.rpcUrl, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getLatestBlockhash", params: [{ commitment: "confirmed" }] }),
@@ -1180,6 +1231,9 @@ async function handleQuickTrade(outputMint: string, amountLamports: string, inBp
     kind: "signAndSendTransactionV1",
     origin,
     createdAt: Date.now(),
+    internalTrade: true,
+    expectedAccount: userPk,
+    expectedPayer: preview?.activePubkey ?? undefined,
     txsBase64: [encodeBase64(compiled.wireBytes)],
   });
   void inBps;
@@ -1188,6 +1242,20 @@ async function handleQuickTrade(outputMint: string, amountLamports: string, inBp
 }
 
 async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
+  // Page lookups and consent changes never need to restore a wallet session.
+  if (msg.type === "swig:setCaLinks") {
+    const enabled = msg.enabled === true && await hasCaLinksPermission();
+    await extApi.storage.local.set({ [CA_LINKS_STORAGE_KEY]: enabled });
+    if (!enabled) cancelCaLookups();
+    return { caLinksEnabled: await loadCaLinksEnabled() };
+  }
+  if (msg.type === "swig:checkMints" || msg.type === "swig:tokenIntel" ||
+      msg.type === "swig:quickQuote" || msg.type === "swig:quickTrade") {
+    if (!await loadCaLinksEnabled()) return { ok: false, error: "Page lookups are off" };
+    if (msg.type === "swig:checkMints") return handleCheckMints(msg.addresses);
+    if (msg.type === "swig:tokenIntel") return fetchTokenIntel(msg.mint, msg.symbol);
+    if (msg.type === "swig:quickQuote") return fetchQuickQuote(msg.outputMint, msg.amountLamports);
+  }
   await ensureSessionRestored();
   switch (msg.type) {
     case "swig:getState":
@@ -1251,15 +1319,6 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
       await saveWalletConfig(cfg, vaultStorage);
       return getBackgroundState();
     }
-    case "swig:setCaLinks":
-      await extApi.storage.local.set({ [CA_LINKS_STORAGE_KEY]: Boolean(msg.enabled) });
-      return getBackgroundState();
-    case "swig:checkMints":
-      return handleCheckMints(msg.addresses);
-    case "swig:tokenIntel":
-      return fetchTokenIntel(msg.mint, msg.symbol);
-    case "swig:quickQuote":
-      return fetchQuickQuote(msg.outputMint, msg.amountLamports);
     case "swig:quickTrade":
       return handleQuickTrade(msg.outputMint, msg.amountLamports, msg.inBps);
     case "swig:clearAutoApprove": {
@@ -1286,6 +1345,13 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
       if (entry.inFlight) {
         return { ok: false, error: "Already signing — please wait…" };
       }
+      if (entry.approval.kind === "connect" && !withinBridgeTimeout(entry.approval.createdAt, Date.now())) {
+        pendingApprovals.delete(msg.id);
+        markApprovalResolved(msg.id);
+        const error = "Connection request expired. Retry on the site.";
+        entry.resolve(makeReply(msg.id, false, undefined, error));
+        return { ok: false, error };
+      }
       if (!msg.approved) {
         pendingApprovals.delete(msg.id);
         markApprovalResolved(msg.id);
@@ -1303,6 +1369,7 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
       // Guard against concurrent double-submit/replay while async signing runs.
       entry.inFlight = true;
       try {
+        if (entry.approval.expectedAccount) await verifySelection(entry.approval);
         if (msg.enableAutoApprove && entry.approval.origin) {
           const cfg = await loadWalletConfig(vaultStorage);
           cfg.autoApproveOrigins[entry.approval.origin] = {
@@ -1391,7 +1458,10 @@ extApi.runtime.onMessage.addListener((message: unknown, sender: chrome.runtime.M
       sendResponse(makeReply(m.request.id, false, undefined, "Origin spoof detected and rejected"));
       return true;
     }
-    void handleBridgeRequest(verifiedOrigin, m.request).then(sendResponse);
+    const request = m.request;
+    void handleBridgeRequest(verifiedOrigin, request).then(sendResponse, (err) =>
+      sendResponse(makeReply(request.id, false, undefined, err instanceof Error ? err.message : RECONNECT)),
+    );
     return true;
   }
 
@@ -1402,6 +1472,10 @@ extApi.runtime.onMessage.addListener((message: unknown, sender: chrome.runtime.M
   }
 
   if (typeof m?.type === "string" && m.type.startsWith("swig:") && m.type !== "swig:bridge") {
+    if (m.type === "swig:setCaLinks" && !sender.url?.startsWith(extApi.runtime.getURL(""))) {
+      sendResponse({ ok: false, error: "Change page lookups in Savings Wallet" });
+      return true;
+    }
     void handlePopupMessage(m as PopupMessage)
       .then((res) => sendResponse(res))
       .catch((e) => sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) }));

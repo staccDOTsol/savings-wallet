@@ -41,7 +41,7 @@ import { decodeBase64, encodeBase64 } from "../core/codec.ts";
 import { buildAllDomainsRegisterTx, type AllDomainsQuote } from "../core/alldomains.ts";
 import { detectMintInitFromWire } from "../core/mint-detect.ts";
 import { buildSubmitReviewTx, type OnchainXnftRecord } from "../core/xnft-reviews.ts";
-import type { PendingApproval, PopupBackgroundState, PopupMessage } from "../core/protocol.ts";
+import { currentConnection, type PendingApproval, type PopupBackgroundState, type PopupMessage } from "../core/protocol.ts";
 import { mapTokenDelta } from "./token-delta.ts";
 import { useModulesMatrix } from "./hooks/useModulesMatrix.ts";
 import { useAutoApprove } from "./hooks/useAutoApprove.ts";
@@ -55,6 +55,7 @@ import { RulesView } from "./components/RulesView.tsx";
 import { SendView, type PinnedContact } from "./components/SendView.tsx";
 import { ApprovalView } from "./components/ApprovalView.tsx";
 import { ModulesDrawer } from "./components/ModulesDrawer.tsx";
+import { loadCaLinksEnabled, setCaLinksConsent, watchCaLinksConsent } from "../extension/ca-linkifier.ts";
 import { ExtensionCard } from "./components/ExtensionCard.tsx";
 import { ConnectedAppsCard, type AppScopeItem } from "./components/ConnectedAppsCard.tsx";
 import { LiveCountersStrip } from "./components/LiveCountersStrip.tsx";
@@ -141,18 +142,14 @@ function getExtRuntime(): typeof chrome.runtime | null {
   return g.browser?.runtime ?? g.chrome?.runtime ?? null;
 }
 
-function sendPopupMsg<T = unknown>(msg: PopupMessage): Promise<T | null> {
+async function sendPopupMsg<T = unknown>(msg: PopupMessage): Promise<T | null> {
   const runtime = getExtRuntime();
-  if (!runtime?.sendMessage) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    try {
-      runtime.sendMessage(msg, (resp: unknown) => {
-        resolve((resp ?? null) as T | null);
-      });
-    } catch {
-      resolve(null);
-    }
-  });
+  if (!runtime?.sendMessage) return null;
+  try {
+    return (await runtime.sendMessage(msg)) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function mapCoreRole(r: CoreSwigRole, activePubkey: string): DecodedSwigRole {
@@ -310,7 +307,50 @@ export function App({ mode }: AppProps) {
   const [extLocked, setExtLocked] = useState(false);
   const [extSignerMode, setExtSignerMode] = useState<"swig" | "eoa">("eoa");
   const [extSwigWallet, setExtSwigWallet] = useState<string | null>(null);
-  const [caLinksEnabled, setCaLinksEnabled] = useState(true);
+  const [caLinksEnabled, setCaLinksEnabled] = useState(false);
+  const [caLinksBusy, setCaLinksBusy] = useState(false);
+  const [caLinksError, setCaLinksError] = useState("");
+  useEffect(() => {
+    if (mode !== "popup" || !modulesOpen) return;
+    let revision = 0;
+    function syncConsent() {
+      const current = ++revision;
+      void loadCaLinksEnabled().then((enabled) => {
+        if (current === revision) setCaLinksEnabled(enabled);
+      }).catch(() => {
+        if (current === revision) setCaLinksError("Couldn’t verify page access. Reopen Modules to retry.");
+      });
+    }
+    const unsubscribe = watchCaLinksConsent(syncConsent);
+    syncConsent();
+    return () => {
+      revision++;
+      unsubscribe();
+    };
+  }, [mode, modulesOpen]);
+
+  async function toggleCaLinks(enabled: boolean) {
+    if (caLinksBusy) return;
+    setCaLinksBusy(true);
+    setCaLinksError("");
+    try {
+      await setCaLinksConsent(enabled);
+      setCaLinksEnabled(enabled);
+    } catch {
+      try {
+        const current = await loadCaLinksEnabled();
+        setCaLinksEnabled(current);
+        setCaLinksError(current
+          ? "Page lookups are still on. Try again."
+          : enabled ? "Page access wasn’t granted. Lookups are off."
+          : "Lookups are off. Check website access in Firefox settings.");
+      } catch {
+        setCaLinksError("Couldn’t verify page access. Reopen Modules to retry.");
+      }
+    } finally {
+      setCaLinksBusy(false);
+    }
+  }
   const [confirmedTx, setConfirmedTx] = useState<{
     signature: string;
     slot?: number;
@@ -334,6 +374,7 @@ export function App({ mode }: AppProps) {
   const [xnfts, setXnfts] = useState<XnftEntry[]>([]);
   const [xnftsLoading, setXnftsLoading] = useState(true);
   const [activeXnft, setActiveXnft] = useState<XnftEntry | null>(null);
+  const pendingXnftAccountRef = useRef<string | null>(null);
   const pendingXnftReplyRef = useRef<((ok: boolean, result?: unknown, error?: string) => void) | null>(null);
   const swigAutoDeployAttemptedRef = useRef<Set<string>>(new Set());
   const autoModePickedRef = useRef<string | null>(null);
@@ -356,6 +397,7 @@ export function App({ mode }: AppProps) {
         }
         setApproval({
           id: pending.id,
+          expectedAccount: pending.expectedAccount,
           origin: pending.origin,
           kind: "signMessage",
           version: "legacy",
@@ -372,7 +414,7 @@ export function App({ mode }: AppProps) {
       }
 
       if (pending.kind === "connect" || pending.kind === "requestAppSession") {
-        let msgText = `Connect wallet to ${pending.origin}`;
+        let msgText = "Share your selected address. This request cannot sign or send a transaction.";
         let errText: string | null = null;
         if (pending.kind === "requestAppSession") {
           const check = validateAppSessionRequest(pending.appId ?? "", pending.origin);
@@ -385,6 +427,7 @@ export function App({ mode }: AppProps) {
         }
         setApproval({
           id: pending.id,
+          expectedAccount: pending.expectedAccount,
           origin: pending.origin,
           kind: "signMessage",
           version: "legacy",
@@ -393,6 +436,7 @@ export function App({ mode }: AppProps) {
           signerCount: 1,
           existingSigCount: 0,
           messageText: msgText,
+          connection: pending.kind === "connect",
           simulation: null,
           createdAt: pending.createdAt,
         });
@@ -426,6 +470,7 @@ export function App({ mode }: AppProps) {
 
         setApproval({
           id: pending.id,
+          expectedAccount: pending.expectedAccount,
           origin: pending.origin,
           kind:
             pending.kind === "signAndSendTransaction" || pending.kind === "signAndSendTransactionV1"
@@ -501,10 +546,10 @@ export function App({ mode }: AppProps) {
     if (pendingApprovalParam) {
       void sendPopupMsg<PopupBackgroundState>({ type: "swig:getState" }).then((st) => {
         if (alive && st) {
+          setVaultExists(st.hasVault);
           if (typeof st.unlocked === "boolean") setExtLocked(!st.unlocked);
           if (st.signerMode === "swig" || st.signerMode === "eoa") setExtSignerMode(st.signerMode);
           setExtSwigWallet(st.swigWalletAddress ?? null);
-          if (typeof st.caLinksEnabled === "boolean") setCaLinksEnabled(st.caLinksEnabled);
         }
       });
       void sendPopupMsg<({ ok?: boolean; approval?: PendingApproval | null } & Partial<PendingApproval>)>({
@@ -526,6 +571,31 @@ export function App({ mode }: AppProps) {
       alive = false;
     };
   }, [hydratePendingApproval, mode, pendingApprovalParam]);
+
+  // A pending connect lives in the event page. Firefox may unload it while the
+  // user reads the popup. Reconcile only the displayed request until it ends.
+  useEffect(() => {
+    if (!approval?.connection || !extApprovalId || approval.id !== extApprovalId ||
+        pendingApprovalParam !== extApprovalId || approvalBusy) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = async () => {
+      const state = await sendPopupMsg<{ approval?: PendingApproval }>({
+        type: "swig:getApproval", id: extApprovalId,
+      });
+      if (stopped) return;
+      if (!currentConnection(approval, state?.approval, Date.now())) {
+        window.close();
+        return;
+      }
+      timer = setTimeout(check, 15_000);
+    };
+    timer = setTimeout(check, 15_000);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [approval, approvalBusy, extApprovalId, pendingApprovalParam]);
 
   const refreshBalances = useCallback(
     async (addr: string) => {
@@ -1207,6 +1277,15 @@ export function App({ mode }: AppProps) {
         reply(true, { publicKey: eoaAddress, swigAddress: swigState.deployed ? swigState.pda : null });
         return;
       }
+      if (request.params?.expectedAccount !== undefined && request.params.expectedAccount !== eoaAddress) {
+        reply(false, undefined, "Selected account changed. Reconnect and try again.");
+        return;
+      }
+      if (pendingXnftReplyRef.current) {
+        reply(false, undefined, "Finish the current request first.");
+        return;
+      }
+      pendingXnftAccountRef.current = eoaAddress;
       // Route signing / session requests directly through ApprovalView (with deltas + Auto-Save!)
       pendingXnftReplyRef.current = reply;
       if (request.method === "signMessage") {
@@ -1346,6 +1425,10 @@ export function App({ mode }: AppProps) {
         return;
       }
 
+      if (pendingXnftReplyRef.current && pendingXnftAccountRef.current !== eoaAddress) {
+        handleReject();
+        return;
+      }
       if (approval.kind === "signMessage") {
         const reply = pendingXnftReplyRef.current;
         pendingXnftReplyRef.current = null;
@@ -1522,14 +1605,9 @@ export function App({ mode }: AppProps) {
               rpcUrl={rpcUrl}
               autoApprove={autoApproveHook.state}
               caLinksEnabled={caLinksEnabled}
-              onToggleCaLinks={
-                mode === "popup"
-                  ? (enabled) => {
-                      setCaLinksEnabled(enabled);
-                      void sendPopupMsg({ type: "swig:setCaLinks", enabled });
-                    }
-                  : undefined
-              }
+              caLinksBusy={caLinksBusy}
+              caLinksError={caLinksError}
+              onToggleCaLinks={mode === "popup" ? toggleCaLinks : undefined}
               onToggleEngine={toggleEngine}
               onToggleModule={toggleModule}
               onToggleGlobalAutoApprove={(en) => autoApproveHook.setGlobalAutoApprove(en)}
@@ -1572,6 +1650,7 @@ export function App({ mode }: AppProps) {
               )}
               rpcUrl={effectiveRpc}
               readOnly={watchOnly}
+              setupRequired={Boolean(extApprovalId && !vaultExists)}
               extLocked={Boolean(extApprovalId && extLocked)}
               directBroadcastSwig={Boolean(
                 extApprovalId &&
@@ -1586,17 +1665,25 @@ export function App({ mode }: AppProps) {
               busy={approvalBusy}
               error={watchOnly ? "Watch-only wallet — preview only (cannot sign)." : approvalError}
               onApprove={(opts) => {
-                if (opts?.enableOriginAutoApprove) {
+                if (!extApprovalId && opts?.enableOriginAutoApprove) {
                   autoApproveHook.setOriginAutoApprove(approval.origin, true);
                 }
                 if (!watchOnly) void handleApprove(opts);
               }}
               onReject={handleReject}
               onDone={() => window.close()}
-              onSwitchToEoa={() => {
-                setExtSignerMode("eoa");
-                setApprovalError(null);
-                void sendPopupMsg({ type: "swig:setSignerMode", mode: "eoa" });
+              onSwitchToEoa={async () => {
+                if (!extApprovalId || approvalBusy) return;
+                setApprovalBusy(true);
+                const changed = await sendPopupMsg<PopupBackgroundState>({ type: "swig:setSignerMode", mode: "eoa" });
+                if (changed?.signerMode !== "eoa") {
+                  setApprovalError("Could not switch to EOA. Retry or reject this request.");
+                  setApprovalBusy(false);
+                  return;
+                }
+                await sendPopupMsg({ type: "swig:resolveApproval", id: extApprovalId, approved: false,
+                  error: "Switched to EOA. Reconnect and request a new transaction." });
+                window.close();
               }}
             />
           ) : !unlocked && tab !== "xnfts" ? (
