@@ -1,19 +1,28 @@
 {
+  "version": "1.0.26",
+  "signed": false,
+  "releaseUrl": "https://github.com/staccDOTsol/savings-wallet/releases/tag/v1.0.26",
+  "sourceCommit": "73bc401c5400ac0dc1d5549eeddd0cd870019087",
   "chrome": {
     "label": "Chrome / Brave",
-    "status": "coming_soon",
+    "status": "unverified",
     "url": null,
-    "zipUrl": "/swig-lping-wallet-chrome-brave-mv3.zip",
-    "sizeLabel": "459 KB"
+    "zipUrl": "/releases/1.0.26/swig-lping-wallet-chrome-brave-mv3.zip",
+    "sizeLabel": "505 KiB",
+    "sha256": "ea64df1ca1c0f240e811c0e08c3dd93c9181ff24a765ad7258fb79a49e702d35"
   },
   "firefox": {
     "label": "Firefox",
-    "status": "live",
-    "url": "https://addons.mozilla.org/addon/swig-wallet-lping/",
-    "zipUrl": "/swig-lping-wallet-firefox-mv3.zip",
-    "sizeLabel": "459 KB"
+    "status": "unavailable",
+    "url": null,
+    "zipUrl": "/releases/1.0.26/swig-lping-wallet-firefox-mv3.zip",
+    "sizeLabel": "506 KiB",
+    "sha256": "54dccb11a66de5b8286e29e6e42e6107a4a150cc217787149fa2f5d5c03cda33"
   },
-  "sourceZipUrl": "/swig-lping-wallet-source.zip",
-  "sourceSizeLabel": "340 KB",
-  "updatedAt": "2026-12-21T17:23:00Z"
+  "sourceZipUrl": "/releases/1.0.26/swig-lping-wallet-source.zip",
+  "sourceSizeLabel": "317 KiB",
+  "sourceSha256": "dfeede68ee553aca1e86d6ae52013a4162e3dc688128bd860bb3f8ab6d573611",
+  "checksumsUrl": "/releases/1.0.26/SHA256SUMS",
+  "checksumsSha256": "e74f0559579efaba1dd9ff29c0cad9a086e6da3040ce231dcae10e55c2a7c3a7",
+  "updatedAt": "2026-12-23T02:57:09Z"
 }

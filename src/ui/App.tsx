@@ -1810,7 +1810,7 @@ export function App({ mode }: AppProps) {
 
         {showSideColumn && (
           <aside className="sw-side-col" aria-label="Install and program proof">
-            <ExtensionCard />
+            <ExtensionCard ready={booted} />
             <section className="sw-card" aria-label="Custody summary">
               <div className="sw-card-head">
                 <h2 className="sw-card-title">Security</h2>

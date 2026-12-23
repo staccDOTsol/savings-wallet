@@ -1,62 +1,20 @@
-import { useEffect, useState } from "react";
-import { CheckGlyph, CopyGlyph, DownloadGlyph, ExternalGlyph } from "./Icons.tsx";
+import { useLayoutEffect, useState } from "react";
+import { CheckGlyph, CopyGlyph, DownloadGlyph } from "./Icons.tsx";
+import stores from "../../../public/extension-stores.json";
 
 type BrowserTarget = "chromium" | "firefox";
 
-interface StoreEntry {
-  label: string;
-  status: "coming_soon" | "live";
-  url: string | null;
-  zipUrl: string;
-  sizeLabel: string;
-}
-
-interface ExtensionStoresConfig {
-  chrome: StoreEntry;
-  firefox: StoreEntry;
-  sourceZipUrl: string;
-  sourceSizeLabel: string;
-  updatedAt?: string;
-}
-
-const DEFAULT_STORES: ExtensionStoresConfig = {
-  chrome: {
-    label: "Chrome / Brave",
-    status: "coming_soon",
-    url: null,
-    zipUrl: "/swig-lping-wallet-chrome-brave-mv3.zip",
-    sizeLabel: "412 KB",
-  },
-  firefox: {
-    label: "Firefox",
-    status: "coming_soon",
-    url: null,
-    zipUrl: "/swig-lping-wallet-firefox-mv3.zip",
-    sizeLabel: "412 KB",
-  },
-  sourceZipUrl: "/swig-lping-wallet-source.zip",
-  sourceSizeLabel: "316 KB",
-};
-
-function isSafeHttpsUrl(u: string | null | undefined): u is string {
-  if (!u) return false;
-  try {
-    return new URL(u).protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
 function CopyChip({ value }: { value: string }) {
-  const [copied, setCopied] = useState(false);
+  const [feedback, setFeedback] = useState("");
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(value);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1200);
+      setFeedback("Copied");
     } catch {
-      // ignore clipboard errors in restricted contexts
+      setFeedback("Copy failed");
+    } finally {
+      setTimeout(() => setFeedback(""), 1500);
     }
   };
 
@@ -67,63 +25,38 @@ function CopyChip({ value }: { value: string }) {
       className="sw-chip mono"
       style={{
         cursor: "pointer",
-        color: copied ? "var(--accent-hi)" : "var(--text)",
-        borderColor: copied ? "var(--accent-line)" : "var(--line-hi)",
+        color: feedback ? "var(--accent-hi)" : "var(--text)",
+        borderColor: feedback ? "var(--accent-line)" : "var(--line-hi)",
         padding: "2px 6px",
         fontSize: 10.5,
       }}
       title={`Copy ${value}`}
     >
-      <span>{value}</span>
-      {copied ? <CheckGlyph size={10} /> : <CopyGlyph size={10} />}
+      <span aria-live="polite" style={{ userSelect: "all" }}>{feedback || value}</span>
+      {feedback === "Copied" ? <CheckGlyph size={10} /> : <CopyGlyph size={10} />}
     </button>
   );
 }
 
-export function ExtensionCard() {
-  const [target, setTarget] = useState<BrowserTarget>("chromium");
-  const [stores, setStores] = useState<ExtensionStoresConfig>(DEFAULT_STORES);
-
-  useEffect(() => {
-    let alive = true;
-    fetch("/extension-stores.json", { headers: { accept: "application/json" } })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: Partial<ExtensionStoresConfig> | null) => {
-        if (!alive || !data) return;
-        setStores({
-          chrome: data.chrome ?? DEFAULT_STORES.chrome,
-          firefox: data.firefox ?? DEFAULT_STORES.firefox,
-          sourceZipUrl: data.sourceZipUrl ?? DEFAULT_STORES.sourceZipUrl,
-          sourceSizeLabel: data.sourceSizeLabel ?? DEFAULT_STORES.sourceSizeLabel,
-          updatedAt: data.updatedAt,
-        });
-      })
-      .catch(() => {
-        // keep synchronous defaults
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
+export function ExtensionCard({ ready }: { ready: boolean }) {
+  const [target, setTarget] = useState<BrowserTarget>(() =>
+    /Firefox\//i.test(navigator.userAgent) ? "firefox" : "chromium",
+  );
+  useLayoutEffect(() => {
+    if (ready && window.location.hash === "#extensions") {
+      document.getElementById("extensions")?.scrollIntoView({ block: "start" });
+    }
+  }, [ready]);
   const isChromium = target === "chromium";
   const active = isChromium ? stores.chrome : stores.firefox;
-  const isLive = active.status === "live" && isSafeHttpsUrl(active.url);
-  const storeLinkLabel = isChromium ? "Chrome Web Store" : "Firefox Add-ons";
-  const zipLabel = isChromium
-    ? `Chrome / Brave MV3 .zip (${active.sizeLabel})`
-    : `Firefox MV3 .zip (${active.sizeLabel})`;
+  const store = isChromium ? "Chrome Web Store" : "Firefox Add-ons";
+  const privacyUrl = stores.releaseUrl.replace("/releases/tag/", "/tree/") + "#privacy-and-permissions";
 
   return (
-    <section className="sw-card" aria-label="Browser Extensions">
+    <section className="sw-card" id="extensions" aria-label="Browser Extensions">
       <div className="sw-card-head">
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-          <h2 className="sw-card-title">Extensions</h2>
-          <span className={`sw-badge ${isLive ? "sw-badge--accent" : ""}`}>
-            {isLive ? "LIVE" : "COMING SOON"}
-          </span>
-        </div>
-        <span className="sw-badge sw-badge--accent">Native 0x81</span>
+        <h2 className="sw-card-title">Extensions</h2>
+        <span className="sw-badge sw-badge--accent">v{stores.version} · Unsigned</span>
       </div>
 
       <div className="sw-seg" role="tablist" aria-label="Browser target">
@@ -147,25 +80,13 @@ export function ExtensionCard() {
         </button>
       </div>
 
-      {isLive && (
-        <a
-          className="sw-btn sw-btn--primary sw-btn--full"
-          href={active.url!}
-          target="_blank"
-          rel="noreferrer"
-        >
-          <span>{storeLinkLabel}</span>
-          <ExternalGlyph size={13} />
-        </a>
-      )}
-
-      <a
-        className={`sw-btn ${isLive ? "sw-btn--sm" : "sw-btn--accent-outline"} sw-btn--full`}
-        href={active.zipUrl}
-        download
-      >
+      <div aria-live="polite" style={{ fontSize: 12, color: "var(--text-sec)" }}>
+        {store} {active.status}
+        {!isChromium && <div>Firefox 140+ · Removed on restart</div>}
+      </div>
+      <a className="sw-btn sw-btn--primary sw-btn--full" aria-label={`Download ${active.label} ZIP · ${active.sizeLabel}`} href={active.zipUrl} download>
         <DownloadGlyph size={14} />
-        <span>{zipLabel}</span>
+        <span>Download ZIP · {active.sizeLabel}</span>
       </a>
 
       <ol className="sw-step-list">
@@ -173,7 +94,7 @@ export function ExtensionCard() {
           <>
             <li className="sw-step">
               <span className="sw-step-num">1</span>
-              <span>Download &amp; unzip bundle locally</span>
+              <span>Verify SHA-256, then unzip</span>
             </li>
             <li className="sw-step" style={{ alignItems: "flex-start" }}>
               <span className="sw-step-num" style={{ marginTop: 1 }}>2</span>
@@ -191,12 +112,12 @@ export function ExtensionCard() {
           <>
             <li className="sw-step">
               <span className="sw-step-num">1</span>
-              <span>Download the <span className="mono">.zip</span> bundle</span>
+              <span>Verify SHA-256 and keep the ZIP</span>
             </li>
             <li className="sw-step" style={{ alignItems: "flex-start" }}>
               <span className="sw-step-num" style={{ marginTop: 1 }}>2</span>
               <span style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
-                <CopyChip value="about:debugging#/runtime/this-firefox" />
+                <CopyChip value="about:debugging" /> → This Firefox
               </span>
             </li>
             <li className="sw-step">
@@ -208,18 +129,12 @@ export function ExtensionCard() {
       </ol>
 
       <div className="sw-divider" />
-      <div className="sw-kv">
-        <span className="sw-kv-k">
-          <a href={stores.sourceZipUrl} download style={{ color: "var(--text-sec)" }}>
-            Source .zip ({stores.sourceSizeLabel})
-          </a>
-        </span>
-        <span className="sw-kv-v">
-          <a href="/privacy" style={{ color: "var(--accent-hi)" }}>
-            Privacy
-          </a>
-        </span>
-      </div>
+      <nav aria-label="Extension files" style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: 8, fontSize: 12 }}>
+        <a style={{ color: "var(--accent-hi)" }} href={stores.checksumsUrl} download>SHA-256</a>
+        <a style={{ color: "var(--accent-hi)" }} href={stores.sourceZipUrl} download title={stores.sourceSizeLabel}>Source ZIP</a>
+        <a style={{ color: "var(--accent-hi)" }} href={stores.releaseUrl} target="_blank" rel="noreferrer">GitHub</a>
+        <a style={{ color: "var(--accent-hi)" }} href={privacyUrl} target="_blank" rel="noreferrer">Privacy</a>
+      </nav>
     </section>
   );
 }
