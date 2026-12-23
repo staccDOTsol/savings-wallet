@@ -1,3 +1,5 @@
+import { counters, formatCounter, freshPrices, type CounterState } from "../core/counters.ts";
+import { isValidPubkey } from "../core/codec.ts";
 const SITE_URL = "https://wallet.lping.fun";
 const SWIG_PROGRAM_ID = "swigypWHEksbC64pWKwah1WTeh9JXwx8H1rJHLdbQMB";
 const LP_ZAP_PROGRAM = "ETZVHjJsKTN6xdByfuEmaNmxmYDzpp8LmiTzpNqX4AnQ";
@@ -16,38 +18,6 @@ const RPC_FAILOVERS = [
   "https://api.mainnet.solana.com",
   "https://api.mainnet-beta.solana.com",
 ] as const;
-const MINT_DECIMALS: Record<string, number> = {
-  [WSOL_MINT]: 9,
-  [TOROSOL_MINT]: 9,
-  [USDC_MINT]: 6,
-  Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: 6,
-  JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: 6,
-  DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263: 5,
-  EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm: 6,
-  "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R": 6,
-  orcaEKTdK7LKz57vaAYr9QeNsVEPfiu6QeMU1kektZE: 6,
-};
-
-interface JupLockRow {
-  wallet?: string;
-  inMint?: string;
-  outMint?: string;
-  inLockAtomic?: string;
-  outLockAtomic?: string;
-  usdLocked?: number;
-}
-
-interface JupStateResp {
-  prices?: Record<string, number>;
-  hub?: {
-    totalLockedUsd?: number;
-    totalLocks?: number;
-    uniqueSavers?: number;
-    recentLocks?: JupLockRow[];
-    leaderboard?: Array<{ wallet?: string; usdLocked?: number; lockCount?: number }>;
-  };
-}
-
 function readU64Le(bytes: Uint8Array, offset: number): bigint {
   let out = 0n;
   for (let i = 7; i >= 0; i--) {
@@ -63,7 +33,7 @@ function decodeBase64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
-async function fetchRakeVaultFeesUsd(solPrice: number, usdcPrice: number): Promise<number> {
+async function fetchRakeVaultFeesUsd(solPrice: number, usdcPrice: number): Promise<number | null> {
   const body = JSON.stringify({
     jsonrpc: "2.0",
     id: 1,
@@ -73,6 +43,7 @@ async function fetchRakeVaultFeesUsd(solPrice: number, usdcPrice: number): Promi
   for (const rpc of RPC_FAILOVERS) {
     try {
       const r = await fetch(rpc, {
+        signal: AbortSignal.timeout(2000),
         method: "POST",
         headers: { "content-type": "application/json" },
         body,
@@ -82,13 +53,13 @@ async function fetchRakeVaultFeesUsd(solPrice: number, usdcPrice: number): Promi
         result?: { value?: Array<{ owner?: string; data?: [string, string] } | null> };
       };
       const vals = json.result?.value;
-      if (!Array.isArray(vals)) continue;
+      if (!Array.isArray(vals) || vals.length !== RAKE_VAULT_POSITIONS.length) continue;
       let feeA = 0n;
       let feeB = 0n;
       for (const acc of vals) {
-        if (!acc || acc.owner !== WHIRLPOOL_PROGRAM || !acc.data?.[0]) continue;
+        if (!acc || acc.owner !== WHIRLPOOL_PROGRAM || !acc.data?.[0]) return null;
         const buf = decodeBase64ToBytes(acc.data[0]);
-        if (buf.length < 216) continue;
+        if (buf.length < 216) return null;
         feeA += readU64Le(buf, 112);
         feeB += readU64Le(buf, 136);
       }
@@ -97,64 +68,21 @@ async function fetchRakeVaultFeesUsd(solPrice: number, usdcPrice: number): Promi
       // try next failover RPC
     }
   }
-  return 0;
+  return null;
 }
 
-function computeLockGroupMetrics(
-  rows: JupLockRow[],
-  fallbackCostUsd: number,
-  fallbackLockCount: number,
-  prices: Record<string, number>,
-  yieldedUsd: number,
-  paidUsd: number,
-) {
-  let savedCostUsd = 0;
-  let savedLiveUsd = 0;
-  for (const row of rows) {
-    const cost = typeof row.usdLocked === "number" && Number.isFinite(row.usdLocked) ? row.usdLocked : 0;
-    savedCostUsd += cost;
-    const inMint = row.inMint ?? "";
-    const outMint = row.outMint ?? "";
-    const inDec = MINT_DECIMALS[inMint] ?? 6;
-    const outDec = MINT_DECIMALS[outMint] ?? 6;
-    const inAtomic = Number(row.inLockAtomic ?? "0");
-    const outAtomic = Number(row.outLockAtomic ?? "0");
-    const inP = prices[inMint];
-    const outP = prices[outMint];
-    let rowLive = 0;
-    let pricedAny = false;
-    if (Number.isFinite(inAtomic) && inAtomic > 0 && typeof inP === "number" && inP > 0) {
-      rowLive += (inAtomic / 10 ** inDec) * inP;
-      pricedAny = true;
-    }
-    if (Number.isFinite(outAtomic) && outAtomic > 0 && typeof outP === "number" && outP > 0) {
-      rowLive += (outAtomic / 10 ** outDec) * outP;
-      pricedAny = true;
-    }
-    savedLiveUsd += pricedAny ? rowLive : cost;
-  }
-  if (rows.length === 0 && fallbackCostUsd > 0) {
-    savedCostUsd = fallbackCostUsd;
-    savedLiveUsd = fallbackCostUsd;
-  }
-  const lockCount = Math.max(rows.length, fallbackLockCount);
-  const upnlUsd = savedLiveUsd - savedCostUsd;
-  const upnlPct = savedCostUsd > 0 ? (upnlUsd / savedCostUsd) * 100 : 0;
-  const totalEarnedUsd = yieldedUsd + paidUsd + upnlUsd;
-  const totalEarnedPct = savedCostUsd > 0 ? (totalEarnedUsd / savedCostUsd) * 100 : 0;
-  const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
-  const round2 = (n: number) => Math.round(n * 100) / 100;
-  return {
-    lockCount,
-    savedCostUsd: round6(savedCostUsd),
-    savedLiveUsd: round6(savedLiveUsd),
-    yieldedUsd: round6(yieldedUsd),
-    paidUsd: round6(paidUsd),
-    upnlUsd: round6(upnlUsd),
-    upnlPct: round2(upnlPct),
-    totalEarnedUsd: round6(totalEarnedUsd),
-    totalEarnedPct: round2(totalEarnedPct),
-  };
+async function readCounters(wallet: string | null) {
+  const response = await fetch("https://jup.lping.fun/api/state", {
+    headers: { accept: "application/json" }, signal: AbortSignal.timeout(4000),
+  });
+  if (!response.ok) throw new Error("Lock feed unavailable");
+  const state = await response.json() as CounterState;
+  const prices = freshPrices(state, Date.now());
+  const sol = prices?.[WSOL_MINT];
+  const usdc = prices?.[USDC_MINT];
+  const rake = !wallet && state.hub?.available && sol && usdc && sol > 0 && usdc > 0
+    ? await fetchRakeVaultFeesUsd(sol, usdc) : null;
+  return counters(state, wallet, Date.now(), rake);
 }
 
 interface Env {
@@ -592,90 +520,15 @@ export default {
     }
 
     if (path === "/api/counters") {
-      const walletParam = url.searchParams.get("wallet")?.trim() || null;
-      if (walletParam && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(walletParam)) {
-        return jsonResponse({ ok: false, error: "Invalid wallet pubkey" }, 400);
+      const wallet = url.searchParams.get("wallet")?.trim() ?? null;
+      const headers = { "cache-control": "no-store" };
+      if (wallet !== null && (!wallet || wallet.length > 44 || !isValidPubkey(wallet))) {
+        return jsonResponse({ ok: false, error: "Invalid wallet pubkey" }, 400, headers);
       }
       try {
-        const stateRes = await fetch("https://jup.lping.fun/api/state", {
-          headers: { accept: "application/json" },
-        });
-        const state = stateRes.ok ? ((await stateRes.json()) as JupStateResp) : {};
-        const prices: Record<string, number> = { ...(state.prices ?? {}) };
-        if (!prices[WSOL_MINT] || !prices[USDC_MINT] || !prices[TOROSOL_MINT]) {
-          try {
-            const pRes = await fetch(
-              `https://lite-api.jup.ag/price/v3?ids=${encodeURIComponent([WSOL_MINT, USDC_MINT, TOROSOL_MINT].join(","))}`,
-              { headers: { accept: "application/json" } },
-            );
-            if (pRes.ok) {
-              const pJson = (await pRes.json()) as Record<string, { usdPrice?: number }>;
-              for (const [m, info] of Object.entries(pJson)) {
-                if (typeof info?.usdPrice === "number" && info.usdPrice > 0) prices[m] = info.usdPrice;
-              }
-            }
-          } catch {
-            // keep existing prices
-          }
-        }
-        const solPrice = prices[WSOL_MINT] ?? 0;
-        const usdcPrice = prices[USDC_MINT] ?? 1;
-        const yieldedUsd = await fetchRakeVaultFeesUsd(solPrice, usdcPrice);
-        const recent = Array.isArray(state.hub?.recentLocks) ? state.hub!.recentLocks! : [];
-        const uniqueSavers = state.hub?.uniqueSavers ?? 0;
-        const globalMetrics = computeLockGroupMetrics(
-          recent,
-          state.hub?.totalLockedUsd ?? 0,
-          state.hub?.totalLocks ?? 0,
-          prices,
-          yieldedUsd,
-          0,
-        );
-
-        if (walletParam) {
-          const walletRows = recent.filter((r) => r.wallet === walletParam);
-          const lb = state.hub?.leaderboard?.find((x) => x.wallet === walletParam);
-          const walletMetrics = computeLockGroupMetrics(
-            walletRows,
-            lb?.usdLocked ?? 0,
-            lb?.lockCount ?? 0,
-            prices,
-            0, // User-specific Orca position fee scanning requires custom RPC
-            0,
-          );
-          return jsonResponse(
-            {
-              ok: true,
-              asOf: Date.now(),
-              scope: "wallet",
-              wallet: walletParam,
-              uniqueSavers,
-              ...walletMetrics,
-              global: { uniqueSavers, ...globalMetrics },
-              note: "Cost basis = USD dollarized at lock time. Global yield reads live rake_vault Orca Position PDAs.",
-            },
-            200,
-            { "cache-control": "public, max-age=10" },
-          );
-        }
-
-        return jsonResponse(
-          {
-            ok: true,
-            asOf: Date.now(),
-            scope: "global",
-            uniqueSavers,
-            ...globalMetrics,
-            note: "Cost basis = USD dollarized at lock time. Yield reads live rake_vault Orca Position PDAs; Paid=0 until Tag 4 claims.",
-          },
-          200,
-          { "cache-control": "public, max-age=10" },
-        );
-      } catch (err) {
-        return jsonResponse(
-          { ok: false, error: err instanceof Error ? err.message : "Failed to compute live counters" },
-          502,
-        );
+        return jsonResponse(await readCounters(wallet), 200, headers);
+      } catch {
+        return jsonResponse({ ok: false, error: "Lock feed unavailable" }, 503, headers);
       }
     }
 
@@ -1097,38 +950,11 @@ export default {
     if (path === "/og/wallet.svg" || path === "/og.svg") {
       const esc = (s: string) =>
         String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-      let locked = "$—";
-      let earned = "$—";
-      let upnl = "$—";
-      let locks = "live";
-      try {
-        const cr = await fetch("https://jup.lping.fun/api/counters", {
-          headers: { accept: "application/json" },
-        });
-        if (cr.ok) {
-          const cj = (await cr.json()) as {
-            lockCount?: number;
-            savedCostUsd?: number;
-            yieldedUsd?: number;
-            paidUsd?: number;
-            upnlUsd?: number;
-            upnlPct?: number;
-          };
-          const fmtU = (v: number) => {
-            const a = Math.abs(v);
-            if (!Number.isFinite(v)) return "$0.00";
-            if (a === 0) return "$0.00";
-            if (a < 0.01) return `${v < 0 ? "-" : ""}$${a.toFixed(4)}`;
-            return `${v < 0 ? "-" : ""}$${a.toFixed(2)}`;
-          };
-          locked = fmtU(cj.savedCostUsd ?? 0);
-          earned = `+${fmtU((cj.yieldedUsd ?? 0) + (cj.paidUsd ?? 0))}`;
-          upnl = `${(cj.upnlUsd ?? 0) >= 0 ? "+" : ""}${fmtU(cj.upnlUsd ?? 0)} (${(cj.upnlPct ?? 0) >= 0 ? "+" : ""}${(cj.upnlPct ?? 0).toFixed(1)}%)`;
-          locks = `${cj.lockCount ?? 0} locks`;
-        }
-      } catch {
-        // render honest dash placeholders if upstream unavailable
-      }
+      const stats = await readCounters(null).catch(() => null);
+      const locked = formatCounter(stats?.savedCostUsd ?? null);
+      const earned = formatCounter(stats?.rakeFeesUsd ?? null);
+      const upnl = formatCounter(stats?.upnlUsd ?? null, true);
+      const locks = stats ? `${stats.lockCount} locks${stats.uptake ? " · " + stats.uptake.houseLocks + " house" : ""}` : "Feed unavailable";
       const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
   <defs>
     <radialGradient id="g" cx="72%" cy="46%" r="52%">
@@ -1149,13 +975,13 @@ export default {
   <rect x="76" y="408" width="545" height="42" rx="21" fill="#131923" stroke="#263042"/>
   <text x="98" y="435" fill="#9ca8bb" font-family="IBM Plex Mono,monospace" font-size="18" font-weight="500">0x81 · xNFTs · AllDomains/SNS/Tor · 0.45%</text>
   <rect x="690" y="140" width="434" height="330" rx="22" fill="#11161f" stroke="#232c3d"/>
-  <text x="726" y="190" fill="#8b97ab" font-family="IBM Plex Mono,monospace" font-size="16">LIVE · ${esc(locks)}</text>
-  <text x="726" y="240" fill="#9ca8bb" font-family="Inter,sans-serif" font-size="17">Locked Forever (Sunk)</text>
+  <text x="726" y="190" fill="#8b97ab" font-family="IBM Plex Mono,monospace" font-size="16">GLOBAL · ${esc(locks)}</text>
+  <text x="726" y="240" fill="#9ca8bb" font-family="Inter,sans-serif" font-size="17">Recorded deposits incl. rake</text>
   <text x="726" y="280" fill="#f3f5f7" font-family="IBM Plex Mono,monospace" font-size="34" font-weight="700">${esc(locked)}</text>
   <line x1="726" y1="306" x2="1088" y2="306" stroke="#232c3d"/>
-  <text x="726" y="340" fill="#9ca8bb" font-family="Inter,sans-serif" font-size="17">Earned (Realized)</text>
+  <text x="726" y="340" fill="#9ca8bb" font-family="Inter,sans-serif" font-size="17">SOL/USDC rake fees owed</text>
   <text x="726" y="376" fill="#a3e635" font-family="IBM Plex Mono,monospace" font-size="28" font-weight="700">${esc(earned)}</text>
-  <text x="726" y="418" fill="#9ca8bb" font-family="Inter,sans-serif" font-size="17">uPnL (Unrealized)</text>
+  <text x="726" y="418" fill="#9ca8bb" font-family="Inter,sans-serif" font-size="17">Deposit basket · spot change</text>
   <text x="726" y="448" fill="#d9f99d" font-family="IBM Plex Mono,monospace" font-size="24" font-weight="600">${esc(upnl)}</text>
   <text x="76" y="566" fill="#6f7c91" font-family="IBM Plex Mono,monospace" font-size="18">wallet.lping.fun · lping.fun · toroSOL · holosol.xyz</text>
 </svg>`;

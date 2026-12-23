@@ -106,6 +106,8 @@ export interface SimDelta {
   symbol: string;
   mint?: string;
   deltaUi: number;
+  deltaAtomic?: string;
+  decimals?: number;
   isRisk?: boolean;
 }
 

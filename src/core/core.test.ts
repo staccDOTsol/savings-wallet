@@ -517,7 +517,7 @@ describe("auto-save (Universal Delta Decoder — 2-sided, IN-only, OUT-only, adv
     // Unsupported mint
     const unk = buildAutoSavePlan({
       user,
-      sim: makeSim({ tokenDeltas: [{ tokenAccount: "ata", mint: unknownMint, owner: user, program: "spl", beforeAmount: 0n, afterAmount: 10_000_000n, deltaAmount: 10_000_000n }] }),
+      sim: makeSim({ tokenDeltas: [{ tokenAccount: "ata", mint: unknownMint, owner: user, program: "spl", decimals: 6, beforeAmount: 0n, afterAmount: 10_000_000n, deltaAmount: 10_000_000n }] }),
     });
     assert.equal(unk.mode, "unsupported-mint");
     assert.equal(unk.legsMask, 10);
@@ -551,7 +551,7 @@ describe("auto-save (Universal Delta Decoder — 2-sided, IN-only, OUT-only, adv
       outBps: 255,
       sim: makeSim({
         tokenDeltas: [
-          { tokenAccount: "sft1", mint: unknownMint, owner: user, program: "spl", beforeAmount: 0n, afterAmount: 500n, deltaAmount: 500n, decimals: 0 } as never,
+          { tokenAccount: "sft1", mint: unknownMint, owner: user, program: "spl", beforeAmount: 0n, afterAmount: 500n, deltaAmount: 500n, decimals: 0 },
         ],
       }),
     });

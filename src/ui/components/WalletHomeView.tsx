@@ -405,7 +405,7 @@ export function WalletHomeView({
               {swapLockBusy ? "Building…" : "Preview v1"}
             </button>
           </div>
-          {swapLockStatus && <div className="sw-row-sub">{swapLockStatus}</div>}
+          {swapLockStatus && <div role="status" className="sw-row-sub" style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>{swapLockStatus}</div>}
         </div>
       )}
 

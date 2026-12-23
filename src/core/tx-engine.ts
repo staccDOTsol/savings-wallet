@@ -60,6 +60,7 @@ export interface TokenDelta {
   beforeAmount: bigint;
   afterAmount: bigint;
   deltaAmount: bigint;
+  decimals?: number;
 }
 
 export interface SimulationResult {
@@ -118,7 +119,9 @@ function readU64le(bytes: Uint8Array, offset: number): bigint {
 }
 
 function parseTokenAccount(bytes: Uint8Array): { mint: string; owner: string; amount: bigint } | null {
-  if (bytes.length < 72) return null;
+  // Only initialized or frozen accounts. Extended Token-2022 mints also exceed 165 bytes.
+  if (bytes.length < 165 || (bytes.length > 165 && bytes[165] !== 2)) return null;
+  if (bytes[108] !== 1 && bytes[108] !== 2) return null;
   return {
     mint: encodeBase58(bytes.subarray(0, 32)),
     owner: encodeBase58(bytes.subarray(32, 64)),
@@ -336,6 +339,15 @@ function accountBytes(acc: RpcAccountInfo | null | undefined): Uint8Array {
   }
 }
 
+// Read the mint from the same simulation snapshot, without another RPC or off-chain metadata.
+function mintDecimals(acc: RpcAccountInfo | null | undefined, program: string): number | undefined {
+  if (acc?.owner !== program) return undefined;
+  const bytes = accountBytes(acc);
+  const extended = program === TOKEN_2022_PROGRAM_ID && bytes.length > 165 && bytes[165] === 1;
+  if ((bytes.length !== 82 && !extended) || bytes[45] !== 1) return undefined;
+  return bytes[44];
+}
+
 /**
  * Real RPC pre-sign simulator returning exact lamport deltas, SPL/Token-2022 deltas,
  * labeled programs invoked, CU consumed, logs, errors, and risk warnings.
@@ -464,9 +476,12 @@ export async function simulateTx(
           const afterAmt = postParsed?.amount ?? beforeAmt;
           const deltaAmt = afterAmt - beforeAmt;
           if (deltaAmt !== 0n) {
+            const mint = (postParsed ?? preParsed)!.mint;
+            const mintIndex = watchAddresses.indexOf(mint);
             tokenDeltas.push({
               tokenAccount: addr,
-              mint: (postParsed ?? preParsed)!.mint,
+              mint,
+              decimals: mintDecimals(postAccounts[mintIndex] ?? preAccounts[mintIndex], owner),
               owner: (postParsed ?? preParsed)!.owner,
               program: owner === TOKEN_2022_PROGRAM_ID ? "token22" : "spl",
               beforeAmount: beforeAmt,

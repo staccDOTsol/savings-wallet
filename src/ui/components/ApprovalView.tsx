@@ -7,6 +7,7 @@ import {
   saveDefaultRegisterTld,
   type AllDomainsQuote,
 } from "../../core/alldomains.ts";
+import { isSliceableFungible } from "../token-delta.ts";
 import { fmtSigned, fmtSol, labelProgram } from "../constants.ts";
 import type { ApprovalRequest, AutoSaveLegPreview, AutoSaveMode, SimDelta } from "../types.ts";
 
@@ -70,7 +71,7 @@ function deriveLeg(direction: "in" | "out", delta: SimDelta | undefined, bps: nu
     direction,
     symbol: delta.symbol,
     mint: delta.mint,
-    decimals: delta.symbol === "SOL" || delta.symbol === "toroSOL" ? 9 : 6,
+    decimals: delta.decimals ?? 9,
     deltaAbsUi,
     bps,
     lockUi,
@@ -88,7 +89,7 @@ function modePillLabel(mode: AutoSaveMode): string {
     case "unsupported-mint":
       return "No 12Nq Pool";
     case "no-delta":
-      return "No Delta";
+      return "Skipped";
   }
 }
 
@@ -221,23 +222,10 @@ export function ApprovalView({
 
   const autoSaveCalc = useMemo(() => {
     if (request.kind === "signMessage") return null;
-    const isSliceableFungible = (d: SimDelta) => {
-      if (d.symbol === "NFT" || d.label === "NFT") return false;
-      const metaDec = d.mint ? (deltaMeta[d.mint] as { decimals?: number } | undefined)?.decimals : undefined;
-      if (metaDec === 0) return false;
-      // Never preview slicing an indivisible 1-unit unknown SPL/T22 (e.g. Orca Position NFT)
-      if ((d.symbol === "T22" || d.symbol === "SPL") && Number.isInteger(d.deltaUi) && Math.abs(d.deltaUi) === 1) {
-        return false;
-      }
-      return true;
-    };
     const rawDeltas = (sim?.deltas ?? []).filter(isSliceableFungible);
-    const nonFeeNeg = rawDeltas.filter((d) => {
-      if (d.deltaUi >= 0) return false;
-      const isTinyFee =
-        d.symbol === "SOL" && Math.abs(d.deltaUi) <= 0.00005 && rawDeltas.length > 1;
-      return !isTinyFee;
-    });
+    const nonFeeNeg = rawDeltas.filter((d) =>
+      d.deltaUi < 0 && !(d.symbol === "SOL" && Math.abs(d.deltaUi) <= 0.00005),
+    );
     const positives = rawDeltas.filter((d) => d.deltaUi > 0);
     const primaryIn = [...nonFeeNeg].sort((a, b) => Math.abs(b.deltaUi) - Math.abs(a.deltaUi))[0];
     const primaryOut = [...positives].sort((a, b) => b.deltaUi - a.deltaUi)[0];
@@ -471,7 +459,9 @@ export function ApprovalView({
                       <span
                         className={`mono tnum ${d.deltaUi >= 0 ? "sw-delta-pos" : "sw-delta-neg"}`}
                       >
-                        {fmtSigned(d.deltaUi, displaySymbol === "SOL" ? 5 : 4)} {displaySymbol}
+                        {d.deltaAtomic && d.decimals === undefined
+                          ? `${d.deltaUi > 0 ? "+" : ""}${d.deltaAtomic} raw`
+                          : fmtSigned(d.deltaUi, displaySymbol === "SOL" ? 5 : 4)} {displaySymbol}
                       </span>
                     </div>
                     );
@@ -659,7 +649,7 @@ export function ApprovalView({
               </div>
 
               {!autoSaveCalc.hasAny ? (
-                <div className="sw-row-sub">No token delta — skipping Auto-Save</div>
+                <div className="sw-row-sub">No eligible amount for Auto-Save</div>
               ) : (
                 localOn && (
                   <>

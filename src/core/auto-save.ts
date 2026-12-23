@@ -116,6 +116,12 @@ export interface BuildAutoSavePlanParams {
   enabled?: boolean;
 }
 
+/** Check atomic units before any UI conversion. Unknown precision is display-only. */
+export function canSliceToken(delta: bigint, decimals?: number): boolean {
+  return (delta < -1n || delta > 1n) && decimals !== undefined &&
+    Number.isInteger(decimals) && decimals > 0 && decimals <= 255;
+}
+
 export function buildAutoSavePlan(params: BuildAutoSavePlanParams): AutoSavePlan {
   const inBps = clampBps(params.inBps ?? DEFAULT_AUTO_SAVE_IN_BPS);
   const outBps = clampBps(params.outBps ?? DEFAULT_AUTO_SAVE_OUT_BPS);
@@ -141,18 +147,16 @@ export function buildAutoSavePlan(params: BuildAutoSavePlanParams): AutoSavePlan
   }
 
   // Collect literal user-scoped candidates (token deltas + native SOL lamport delta)
-  const negCandidates: Array<{ mint: string; delta: bigint }> = [];
-  const posCandidates: Array<{ mint: string; delta: bigint }> = [];
+  type Candidate = { mint: string; delta: bigint; decimals?: number };
+  const negCandidates: Candidate[] = [];
+  const posCandidates: Candidate[] = [];
 
   for (const td of params.sim.tokenDeltas) {
-    if (td.owner !== user || td.deltaAmount === 0n) continue;
-    // Never slice NFTs / indivisible 1-unit transfers or 0-decimal SFTs!
-    const absAmt = td.deltaAmount < 0n ? -td.deltaAmount : td.deltaAmount;
-    if (absAmt === 1n) continue;
-    const maybeDec = (td as { decimals?: number }).decimals;
-    if (maybeDec === 0) continue;
-    if (td.deltaAmount < 0n) negCandidates.push({ mint: td.mint, delta: td.deltaAmount });
-    else posCandidates.push({ mint: td.mint, delta: td.deltaAmount });
+    if (td.owner !== user) continue;
+    const decimals = td.decimals ?? SUPPORTED_AUTO_SAVE_MINTS[td.mint]?.decimals;
+    if (!canSliceToken(td.deltaAmount, decimals)) continue;
+    const candidates = td.deltaAmount < 0n ? negCandidates : posCandidates;
+    candidates.push({ mint: td.mint, delta: td.deltaAmount, decimals });
   }
 
   const payerRow = params.sim.lamportDeltas.find((d) => d.address === user);
@@ -184,8 +188,8 @@ export function buildAutoSavePlan(params: BuildAutoSavePlanParams): AutoSavePlan
   const rawOut = posCandidates[0] ?? null;
 
   // Exclude dust where floor(abs * bps / 10000) === 0
-  const inCand = rawIn && inBps > 0 ? buildLeg("in", rawIn.mint, rawIn.delta, inBps) : null;
-  const outCand = rawOut && outBps > 0 ? buildLeg("out", rawOut.mint, rawOut.delta, outBps) : null;
+  const inCand = rawIn && inBps > 0 ? buildLeg("in", rawIn.mint, rawIn.delta, inBps, rawIn.decimals) : null;
+  const outCand = rawOut && outBps > 0 ? buildLeg("out", rawOut.mint, rawOut.delta, outBps, rawOut.decimals) : null;
   const inLeg = inCand && BigInt(inCand.totalLockAtomic) > 0n ? inCand : null;
   const outLeg = outCand && BigInt(outCand.totalLockAtomic) > 0n ? outCand : null;
 

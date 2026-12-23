@@ -8,7 +8,6 @@ import { buildAutoSavePlan, type AutoSavePlan } from "../core/auto-save.ts";
 import {
   DEFAULT_RPC_URL,
   HOLOSOL_TREASURY,
-  KNOWN_TOKENS,
   WSOL_MINT,
   SWIG_PROGRAM_ID,
   shortAddr,
@@ -43,6 +42,7 @@ import { buildAllDomainsRegisterTx, type AllDomainsQuote } from "../core/alldoma
 import { detectMintInitFromWire } from "../core/mint-detect.ts";
 import { buildSubmitReviewTx, type OnchainXnftRecord } from "../core/xnft-reviews.ts";
 import type { PendingApproval, PopupBackgroundState, PopupMessage } from "../core/protocol.ts";
+import { mapTokenDelta } from "./token-delta.ts";
 import { useModulesMatrix } from "./hooks/useModulesMatrix.ts";
 import { useAutoApprove } from "./hooks/useAutoApprove.ts";
 import { useTorConfig } from "./hooks/useTorConfig.ts";
@@ -206,18 +206,7 @@ function mapSimResult(sim: SimulationResult, ownerAddr?: string): SimulationPrev
   for (const td of sim.tokenDeltas) {
     if (td.mint === "11111111111111111111111111111111") continue;
     if (ownerAddr && td.owner !== ownerAddr) continue;
-    const known = KNOWN_TOKENS[td.mint];
-    const decimals = known?.decimals ?? 6;
-    const ui = Number(td.deltaAmount) / 10 ** decimals;
-    if (!Number.isFinite(ui) || Math.abs(ui) > 1e11) continue;
-    if (!known && Math.abs(ui) < 1e-6) continue;
-    deltas.push({
-      label: known ? known.symbol : shortAddr(td.mint, 4, 3),
-      symbol: known?.symbol ?? (td.program === "token22" ? "T22" : "SPL"),
-      mint: td.mint,
-      deltaUi: ui,
-      isRisk: false,
-    });
+    deltas.push(mapTokenDelta(td));
   }
   if (hiddenRentCount > 0 && deltas.length === 0) {
     deltas.push({ label: `${hiddenRentCount} account updates`, symbol: "SOL", deltaUi: 0 });
@@ -1062,10 +1051,22 @@ export function App({ mode }: AppProps) {
         ok?: boolean;
         error?: string;
         v1WireBase64?: string;
+        setupRequired?: boolean;
+        rakePositionsReady?: { in?: boolean; out?: boolean };
         disclosure?: { estimatedRentLamports?: string };
       };
+      const ready = json.rakePositionsReady;
+      if (json.setupRequired || json.error === "RAKE_SETUP_REQUIRED" || ready?.in === false || ready?.out === false) {
+        const side = ready?.in === true && ready.out === false ? "USDC" :
+          ready?.out === true && ready.in === false ? "SOL" : "SOL/USDC";
+        throw new Error(`${side} lock needs LP setup. Nothing signed.`);
+      }
       if (!res.ok || !json.ok || !json.v1WireBase64) {
         throw new Error(json.error ?? `jup.lping.fun returned HTTP ${res.status}`);
+      }
+      // This shortcut always requests 45/45. Never preview a partial or unverified lock.
+      if (ready?.in !== true || ready.out !== true) {
+        throw new Error("Couldn’t verify both locks. Nothing signed.");
       }
       const rentLam = Number(json.disclosure?.estimatedRentLamports ?? "0") || 0;
       await previewWire(decodeBase64(json.v1WireBase64), "https://jup.lping.fun", rentLam, "45/45 lock");
@@ -1713,7 +1714,7 @@ export function App({ mode }: AppProps) {
               {tab === "home" && (
                 <>
                   <LiveCountersStrip
-                    walletAddress={eoaAddress}
+                    walletAddress={activeMode === "swig" ? (swigState.deployed ? swigState.walletAddress || swigState.pda || "" : "") : eoaAddress}
                     apiBase={mode === "popup" ? "https://wallet.lping.fun" : ""}
                   />
                   <WalletHomeView
