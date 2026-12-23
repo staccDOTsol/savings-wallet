@@ -450,7 +450,9 @@ export function App({ mode }: AppProps) {
         setApprovalError(err instanceof Error ? err.message : "Failed to parse incoming transaction");
       }
     },
-    [activeMode, appScopes, effectiveRpc, matrix.modules.txSim, swigState.deployed, swigState.pda],
+    // This callback does not read appScopes. Depending on that freshly fetched
+    // array would restart the effect below and repeat its network requests.
+    [activeMode, effectiveRpc, matrix.modules.txSim, swigState.deployed, swigState.pda],
   );
 
   useEffect(() => {

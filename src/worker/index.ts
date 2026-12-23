@@ -398,6 +398,7 @@ function renderPrivacyHtml(origin: string): string {
       text-decoration: none;
     }
     .card {
+      overflow-wrap: anywhere;
       background: #11161d; border: 1px solid rgba(255,255,255,0.07);
       border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 12px;
     }
@@ -418,16 +419,18 @@ function renderPrivacyHtml(origin: string): string {
     </div>
     <section class="card">
       <h1>Privacy Policy</h1>
-      <div class="meta">Effective date: December 20, 2026 &middot; Applies to <code>${origin}</code> and the Savings Wallet Chrome / Brave / Firefox MV3 extension.</div>
-      <h2>1. Zero Telemetry &amp; Zero Data Collection</h2>
-      <p>Savings Wallet collects <strong>no analytics, no cookies, no trackers, no IP logs, no browsing history, and no personal data</strong>. The Firefox extension explicitly declares <code>data_collection_permissions.required: [&quot;none&quot;]</code>.</p>
+      <div class="meta">Updated December 23, 2026 &middot; <code>${origin}</code> and the Savings Wallet extension</div>
+      <h2>1. Website privacy</h2>
+      <p><strong>No analytics beacons or tracking cookies.</strong> The wallet website disables automatic Cloudflare Web Analytics. Earlier pages included a performance beacon that sent reports to Cloudflare.</p>
+      <p>Cloudflare serves this site and can log request details such as URLs and status codes. The wallet page loads fonts from Google Fonts. Both providers receive network information such as your IP address when your browser contacts them.</p>
+      <p>Opening the wallet loads public app permissions, the app directory and global savings totals. Personal totals use your public wallet address. A public address can link your activity across services.</p>
       <h2>2. Local Encrypted Key Storage</h2>
       <p>Your Solana secret keys are generated or imported locally and encrypted strictly on your device using Web Crypto <code>AES-256-GCM</code> with <code>PBKDF2-SHA256</code> (600,000 iterations, random 16-byte salt and 12-byte IV). Plaintext secret keys and vault passwords are never transmitted to any server.</p>
       <h2>3. Network Requests Initiated by the Wallet</h2>
       <ul>
-        <li><strong>Solana RPC:</strong> Public balance, token account, Swig/Squads account inspection, transaction simulation, and signed broadcast calls go solely to your configured RPC endpoint or public Solana RPC nodes (<code>solana-rpc.publicnode.com</code> / <code>api.mainnet.solana.com</code>).</li>
-        <li><strong>Live prices &amp; savings counters:</strong> When enabled, USD price lookups call Jupiter Price API v3 (<code>lite-api.jup.ag</code>) and global/wallet lock counters read <code>https://wallet.lping.fun/api/counters</code> and <code>https://jup.lping.fun/api/state</code>.</li>
-        <li><strong>Auto-Save / Swap &amp; Lock:</strong> Only when you explicitly preview a swap-lock transaction, the public wallet address and requested swap parameters are sent to <code>https://jup.lping.fun/api/build-tx</code> to return an unsigned transaction for local simulation and approval.</li>
+        <li><strong>Wallet activity.</strong> RPC providers receive addresses and transaction data for balances, simulations and broadcasts. Price lookups can send token identifiers to <code>lite-api.jup.ag</code>. The wallet reads savings totals from <code>wallet.lping.fun/api/counters</code> using data from <code>jup.lping.fun/api/state</code>.</li>
+        <li><strong>Swap &amp; Lock.</strong> A preview sends a public address and swap settings to <code>jup.lping.fun/api/build-tx</code> to build an unsigned transaction for review.</li>
+        <li><strong>Browser extension.</strong> Connecting shares your public address with the site. Optional website lookups start off. Turning them on can send addresses or cashtags from supported pages to RPC or market data providers. See the <a href="https://github.com/staccDOTsol/savings-wallet/tree/v1.0.26#privacy-and-permissions" rel="noreferrer">1.0.26 privacy and permissions notes</a>.</li>
       </ul>
       <h2>4. Permissions &amp; On-Chain Custody</h2>
       <p>Browser extension permissions exist solely to store your encrypted vault locally, open the approval popup when a dApp requests a signature, and communicate via the Wallet Standard bridge. All on-chain smart-account policies are enforced directly by the audited Swig mainnet program (<code>${SWIG_PROGRAM_ID}</code>).</p>
@@ -512,7 +515,10 @@ export default {
       return textResponse(`User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`, "text/plain");
     }
     if (path === "/privacy" || path === "/privacy/") {
-      return textResponse(renderPrivacyHtml(origin), "text/html");
+      // Keep Cloudflare from adding a Web Analytics beacon to wallet HTML.
+      return textResponse(renderPrivacyHtml(origin), "text/html", {
+        "cache-control": "public, max-age=300, no-transform",
+      });
     }
     if (path === "/sitemap.xml") {
       const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>${origin}/</loc></url>\n  <url><loc>${origin}/privacy</loc></url>\n  <url><loc>${origin}/llms.txt</loc></url>\n  <url><loc>${origin}/openapi.json</loc></url>\n</urlset>\n`;
@@ -1075,7 +1081,7 @@ export default {
       const extra: Record<string, string> = { ...BASE_HEADERS };
       if (path === "/" || path === "/index.html") {
         extra.link = discoveryLinkHeader(origin);
-        extra["cache-control"] = "no-cache";
+        extra["cache-control"] = "no-cache, no-transform";
       }
       return withHeaders(assetRes, extra);
     }
@@ -1096,7 +1102,7 @@ export default {
         return withHeaders(fallback, {
           ...BASE_HEADERS,
           link: discoveryLinkHeader(origin),
-          "cache-control": "no-cache",
+          "cache-control": "no-cache, no-transform",
         });
       }
     }
