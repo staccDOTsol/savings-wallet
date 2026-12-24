@@ -423,10 +423,30 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  }
  // Current token accounts plus accounts discovered in historical transaction metadata (including closed
  // accounts). A fully orphaned closed token account never referenced by an owner tx remains unknowable.
- for(const w of wallets)for(const programId of [TOKEN_PROGRAM_ID,TOKEN_2022_PROGRAM_ID]){
-  try {const accounts=await call<{value:{pubkey:string}[]}>("getTokenAccountsByOwner",[w,{programId},{encoding:"base64",commitment:"finalized"}]);for(const a of accounts.value??[])if(isValidPubkey(a.pubkey))scanAccounts.add(a.pubkey);}
-  catch(e){if(String(e).includes("credits"))throw e;accountDiscoveryFailed=true;}
- }
+ // Keep discovery of the next cursor in flight while reading/analyzing the
+ // current page. The cursor is still advanced only after the preceding page
+ // has actually returned; a single pending page bounds memory, not history.
+ type PendingPage={wallet:string;before:string|undefined;limit:number;result:Promise<{rows:Sig[]}|{error:unknown}>};
+ let pendingPage:PendingPage|undefined;
+ const pageLimit=()=>max>0?Math.min(pageSize,max-sigs.size):pageSize;
+ const prefetch=(w:string,before:string|undefined,limit:number)=>{
+  const result=call<Sig[]>("getSignaturesForAddress",[w,{limit,commitment:"finalized",...(before?{before}:{})}]).then(rows=>({rows}),error=>({error}));
+  pendingPage={wallet:w,before,limit,result};
+ };
+ const first=[...scanAccounts].find(a=>!scanned.has(a));
+ if(ownedRpc&&first&&pageLimit()>0&&!opts.signal.aborted)prefetch(first,undefined,pageLimit());
+ const discoverAccounts=async()=>{
+  for(const w of wallets)for(const programId of [TOKEN_PROGRAM_ID,TOKEN_2022_PROGRAM_ID]){
+   if(opts.signal.aborted)return;
+   try {const accounts=await call<{value:{pubkey:string}[]}>("getTokenAccountsByOwner",[w,{programId},{encoding:"base64",commitment:"finalized"}]);for(const a of accounts.value??[])if(isValidPubkey(a.pubkey))scanAccounts.add(a.pubkey);}
+   catch(e){if(String(e).includes("credits"))throw e;accountDiscoveryFailed=true;}
+  }
+ };
+ // The owner's first signature page no longer waits on the two separate
+ // token program lookups. Join discovery before deciding history is complete.
+ const discovery=discoverAccounts().then(()=>({ok:true as const}),error=>({ok:false as const,error}));
+ const finishDiscovery=async()=>{const r=await discovery;if(!r.ok)throw r.error;};
+ if(!ownedRpc)await finishDiscovery();
  do {
  while([...scanAccounts].some(a=>!scanned.has(a))&&!opts.signal.aborted){
   // One signature page per iteration: analyze and publish newly discovered
@@ -435,7 +455,12 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
   if(max>0&&sigs.size>=max){historyEnded=false;break;}
   const before=cursors.get(w);
   progress.detail="Discovering next signature page.";update();
-  const page=await call<Sig[]>("getSignaturesForAddress",[w,{limit:max>0?Math.min(pageSize,max-sigs.size):pageSize,commitment:"finalized",...(before?{before}:{})}]);
+  const requestedLimit=pageLimit();let page:Sig[];
+  if(pendingPage&&pendingPage.wallet===w&&pendingPage.before===before&&pendingPage.limit===requestedLimit){
+   const ready=await pendingPage.result;pendingPage=undefined;if("error" in ready)throw ready.error;page=ready.rows;
+  }else{
+   pendingPage=undefined;page=await call<Sig[]>("getSignaturesForAddress",[w,{limit:requestedLimit,commitment:"finalized",...(before?{before}:{})}]);
+  }
   touched.add(w);progress.accounts=touched.size;progress.pages++;
   let restoredThisPage=0;
   for(const r of page)if(typeof r.signature==="string"){
@@ -449,9 +474,13 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
   if(max>0&&sigs.size>=max)historyEnded=false;
   // Latest results first so partial coverage is immediately useful.
   const entries=[...sigs.values()].filter(s=>!attempted.has(s.signature)).sort((a,b)=>b.slot-a.slot);
+  // Only a confirmed nonempty page produces the next cursor. Do not fetch
+  // past an explicit transaction budget or speculate about another address.
+  if(ownedRpc&&page.length>0&&historyEnded&&!opts.signal.aborted&&pageLimit()>0)prefetch(w,cursors.get(w),pageLimit());
   await fetchEntries(entries);
   if(!historyEnded)break;
  }
+ await finishDiscovery();
  // Retry only missing receipts, never replay already successful responses. A
  // recovered receipt may discover another token account; enumerate its pages.
  const retry=[...sigs.values()].filter(x=>!loaded.has(x.signature)&&!retried.has(x.signature));
