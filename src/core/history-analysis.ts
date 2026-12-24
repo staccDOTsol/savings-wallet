@@ -1,3 +1,4 @@
+import {loadLocalReceipts,saveLocalReceipts,receiptScope} from "./extraction-local-cache.ts";
 import { decodeBase58, decodeBase64, encodeBase58, SOL_MINT, USDC_MINT, COMPUTE_BUDGET_PROGRAM_ID, SYSTEM_PROGRAM_ID, LP_ZAP_PROGRAM_ID, isValidPubkey, TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from "./codec.ts";
 import { VIXEN_CATALOG } from "./vixen-catalog.ts";
 
@@ -251,7 +252,7 @@ export function summarize(txs:TxAnalysis[],bps=45):HistorySummary{
  s.rows=[...basis.values()].map(r=>({...r,unknownQty:r.unknownQty+(unknown.get(r.asset)??0)}));s.replay=[...replay.values()];s.monthly=[...daily.values()];return s;
 }
 
-export type ScanProgress={source:string;discovered:number;loaded:number;missing:number;pages:number;accounts:number;orderUnknown:number;done:boolean;reason?:string;detail?:string};
+export type ScanProgress={source:string;discovered:number;loaded:number;missing:number;pages:number;accounts:number;orderUnknown:number;done:boolean;reason?:string;detail?:string;restored?:number};
 type RpcResp<T>={id:number;result?:T;error?:{code:number;message:string;data?:{providers?:Array<{provider:string;status:number|string;rpcCode?:number;outcome?:string}>}}};
 type Sig={signature:string;slot:number;blockTime:number|null};
 export function validateHolosolEndpoint(endpoint:string){const u=new URL(endpoint);if(u.protocol!=="https:"||u.username||u.password||u.search||u.hash||!["holosol.xyz","rpc.holosol.xyz"].includes(u.hostname)||!(u.pathname==="/"||u.pathname==="/rpc"||/^\/s\/[A-Za-z0-9_-]{8,128}$/.test(u.pathname)))throw Error("Enter a Holosol HTTPS RPC URL or existing prepaid session URL.");return u.href;}
@@ -295,6 +296,7 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  const max=opts.maxTransactions;const pageSize=publicRpc?Math.min(opts.pageSize,1000):opts.pageSize,batchSize=publicRpc?Math.min(opts.batchSize,5):opts.batchSize;let historyEnded=true, accountDiscoveryFailed=false;
  const scanAccounts=new Set(wallets), scanned=new Set<string>(), touched=new Set<string>(), cursors=new Map<string,string>(), loaded=new Set<string>();
  const attempted=new Set<string>(),retried=new Set<string>();
+ const localScope=ownedRpc&&max===0?receiptScope(wallets):null;
  const chainOrder=new Map<number,Map<string,number>>();const mintDecimals=new Map<string,number>(),triedMints=new Set<string>();
  const order=()=>transactions.sort((a,b)=>a.slot-b.slot||((chainOrder.get(a.slot)?.get(a.signature)??0)-(chainOrder.get(b.slot)?.get(b.signature)??0)));
  type ReceiptCall={jsonrpc:string;id:number;method:string;params:unknown[]};
@@ -314,9 +316,11 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
     if(result?.value?.length!==mints.length)continue;
     result.value.forEach((a,j)=>{if(a&&(a.owner===TOKEN_PROGRAM_ID||a.owner===TOKEN_2022_PROGRAM_ID)){try{const d=decodeBase64(a.data[0]);if(d.length>=82&&d[45]===1)mintDecimals.set(mints[j],d[44]);}catch{}}});
    }catch{/* Missing decimals stay unknown; exact fee quantities are never invented. */}}
-   for(const c of calls){const r=byId.get(c.id),sig=String(c.params[0]);attempted.add(sig);if(!loaded.has(sig)&&r?.result?.meta&&r.result.transaction?.signatures?.[0]===sig){loaded.add(sig);const tx=analyzeTx(r.result,wallets,mintDecimals);transactions.push(tx);for(const a of tx.ownedAccounts)if(isValidPubkey(a))scanAccounts.add(a);progress.loaded++;}}
+   const newlyAnalyzed:TxAnalysis[]=[];
+   for(const c of calls){const r=byId.get(c.id),sig=String(c.params[0]);attempted.add(sig);if(!loaded.has(sig)&&r?.result?.meta&&r.result.transaction?.signatures?.[0]===sig){loaded.add(sig);const tx=analyzeTx(r.result,wallets,mintDecimals);transactions.push(tx);newlyAnalyzed.push(tx);for(const a of tx.ownedAccounts)if(isValidPubkey(a))scanAccounts.add(a);progress.loaded++;}}
 
    progress.missing=sigs.size-loaded.size;update();opts.onPartial?.(order().slice());
+   if(localScope&&newlyAnalyzed.length)await saveLocalReceipts(localScope,newlyAnalyzed);
  };
  const fetchEntries=async(entries:Sig[])=>{
   if(!entries.length)return;
@@ -347,7 +351,7 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
    while(nextOffset<entries.length&&active.size<target){
     // Actual Worker admission envelope is 8k weighted units per peer.
     const available=ownedRpc?Math.floor(8000/4)-outstanding:windowSize;
-    const size=Math.min(windowSize,available,entries.length-nextOffset);if(size<=0)break;
+    const size=Math.min(ownedRpc&&progress.loaded===0&&nextOffset<4?1:windowSize,available,entries.length-nextOffset);if(size<=0)break;
     const part=entries.slice(nextOffset,nextOffset+size);nextOffset+=size;outstanding+=size;launch(part);
    }
    if(!active.size)break;
@@ -374,6 +378,14 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  };
 
  try {
+ if(localScope){
+  progress.detail="Restoring verified local receipts, then checking current signatures.";update();
+  const restored=await loadLocalReceipts(localScope);
+  if(!opts.signal.aborted&&restored.length){
+   for(const tx of restored){if(loaded.has(tx.signature))continue;sigs.set(tx.signature,{signature:tx.signature,slot:tx.slot,blockTime:tx.time});loaded.add(tx.signature);attempted.add(tx.signature);transactions.push(tx);for(const a of tx.ownedAccounts)if(isValidPubkey(a))scanAccounts.add(a);}
+   progress.restored=loaded.size;progress.loaded=loaded.size;progress.discovered=sigs.size;progress.missing=0;update();opts.onPartial?.(order().slice());
+  }
+ }
  // Current token accounts plus accounts discovered in historical transaction metadata (including closed
  // accounts). A fully orphaned closed token account never referenced by an owner tx remains unknowable.
  for(const w of wallets)for(const programId of [TOKEN_PROGRAM_ID,TOKEN_2022_PROGRAM_ID]){
@@ -410,7 +422,8 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  // Obtain actual block-signature ordering; if archival metadata is unavailable, don't mark those
  // trades as precise or use them for basis/replay.
  progress.detail="Resolving actual block order for trades in the same slot.";update();
- const counts=new Map<number,number>();for(const t of transactions)counts.set(t.slot,(counts.get(t.slot)??0)+1);
+ const relevant=(t:TxAnalysis)=>!t.failed&&(!!t.trade||t.replayLegs.length>0||t.deltas.some(d=>!QUOTES.has(d.mint))||t.openingBalances.some(d=>!QUOTES.has(d.mint)));
+ const counts=new Map<number,number>();for(const t of transactions)if(relevant(t))counts.set(t.slot,(counts.get(t.slot)??0)+1);
  for(const [slot,count] of counts)if(count>1){
   if(opts.signal.aborted)break;
   try {const b=await call<{signatures?:string[]}|null>("getBlock",[slot,{commitment:"finalized",transactionDetails:"signatures",rewards:false,maxSupportedTransactionVersion:1}]);if(!b?.signatures)throw Error("No block ordering");const map=new Map(b.signatures.map((x,i)=>[x,i]));if(transactions.filter(t=>t.slot===slot).some(t=>!map.has(t.signature)))throw Error("Incomplete ordering");chainOrder.set(slot,map);}
