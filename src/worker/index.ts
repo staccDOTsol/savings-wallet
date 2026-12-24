@@ -1,3 +1,4 @@
+import { handleExtractionPrices } from "./extraction-prices.ts";
 import { handleExtractionRpc } from "./extraction-rpc.ts";
 import { parseExtractionShare, extractionHtml, extractionPng } from "./extraction-share.ts";
 import { counters, formatCounter, freshPrices, type CounterState } from "../core/counters.ts";
@@ -473,6 +474,7 @@ export default {
     }
 
     if (path === "/api/extraction-rpc") return handleExtractionRpc(request);
+    if (path === "/api/extraction-prices") return handleExtractionPrices(request);
 
     if ((path === "/extraction-party" || path === "/og/extraction.png") && (request.method === "GET" || request.method === "HEAD")) {
       const share = parseExtractionShare(url);

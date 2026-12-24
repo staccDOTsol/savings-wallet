@@ -1494,7 +1494,7 @@ export function App({ mode }: AppProps) {
   const showSideColumn = mode === "pwa" && tab !== "xnfts" && tab !== "extraction";
 
   return (
-    <div className={`sw-shell ${mode === "popup" ? "sw-shell--popup" : ""}`}>
+    <div className={`sw-shell ${mode === "popup" ? "sw-shell--popup" : tab === "extraction" ? "sw-shell--extraction" : ""}`}>
       <TopBar
         mode={mode}
         unlocked={unlocked}
@@ -1511,7 +1511,9 @@ export function App({ mode }: AppProps) {
         className={`sw-stage ${
           mode === "popup"
             ? "sw-stage--popup"
-            : tab === "xnfts"
+            : tab === "extraction"
+              ? "sw-stage--extraction"
+              : tab === "xnfts"
               ? "sw-stage--xnft"
               : !showSideColumn
                 ? "sw-stage--solo"

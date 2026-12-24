@@ -1,0 +1,28 @@
+import {isValidPubkey,SOL_MINT,USDC_MINT} from "../core/codec.ts";
+type Mark={usd:number;source:string;asOf:string};
+const cache=new Map<string,Mark>();
+const fmt=(d:unknown)=>new Response(JSON.stringify(d),{headers:{"content-type":"application/json","cache-control":"no-store","x-content-type-options":"nosniff"}});
+async function getJson(url:string):Promise<unknown>{
+ const c=new AbortController(),t=setTimeout(()=>c.abort(),6000);
+ try{const r=await fetch(url,{headers:{accept:"application/json"},redirect:"manual",signal:c.signal});if(!r.ok)throw Error("Price upstream "+r.status);return await r.json();}finally{clearTimeout(t);}
+}
+const price=(x:unknown)=>{const n=Number(x);return Number.isFinite(n)&&n>0?n:null;};
+export async function handleExtractionPrices(request:Request):Promise<Response>{
+ const u=new URL(request.url),mints=[...new Set((u.searchParams.get("mints")??"").split(",").filter(Boolean))];
+ if(request.method!=="GET"||mints.length===0||mints.length>30||mints.some(m=>!isValidPubkey(m)))return new Response("Invalid mint batch",{status:400});
+ const data:Record<string,Mark>={},now=Date.now();
+ for(const m of mints){const x=cache.get(m);if(x&&now-Date.parse(x.asOf)<30000)data[m]=x;}
+ const mark=(m:string,usd:number,source:string)=>{const x={usd,source,asOf:new Date().toISOString()};data[m]=x;cache.set(m,x);};
+ await Promise.all(([ [SOL_MINT,"SOL"],[USDC_MINT,"USDC"] ] as const).filter(([m])=>mints.includes(m)&&!data[m]).map(async([m,t])=>{try{const p=await getJson("https://api.coinbase.com/v2/prices/"+t+"-USD/spot") as {data?:{amount?:string;base?:string;currency?:string}};const v=price(p.data?.amount);if(v!==null&&p.data?.base===t&&p.data.currency==="USD")mark(m,v,"Coinbase spot");}catch{}}));
+ const missing=mints.filter(m=>!data[m]);
+ if(missing.length)try{
+  const pairs=await getJson("https://api.dexscreener.com/tokens/v1/solana/"+missing.join(",")) as Array<{chainId?:string;baseToken?:{address?:string};priceUsd?:string;liquidity?:{usd?:number}}>;
+  if(Array.isArray(pairs))for(const m of missing){
+   const v=pairs.filter(p=>p.chainId==="solana"&&p.baseToken?.address===m&&price(p.priceUsd)!==null&&price(p.liquidity?.usd)!==null).sort((a,b)=>Number(b.liquidity?.usd)-Number(a.liquidity?.usd))[0];
+   if(v){const vUsd=price(v.priceUsd);if(vUsd!==null)mark(m,vUsd,"DEX Screener highest-liquidity quoted pool");}
+  }
+ }catch{}
+ // Evict expired marks rather than allowing a growing user-defined mint cache.
+ for(const [m,v] of cache)if(now-Date.parse(v.asOf)>120000)cache.delete(m);
+ return fmt({prices:data,missing:mints.filter(m=>!data[m]),valuation:"current spot equivalents, not execution-time USD"});
+}

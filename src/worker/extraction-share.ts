@@ -5,7 +5,7 @@ export function parseExtractionShare(url:URL):Share|null {
  const wallets=[...new Set((url.searchParams.get("wallet")??"").split(",").filter(Boolean))];
  if(wallets.length>16||wallets.some(w=>!isValidPubkey(w)))return null;
  const card=url.searchParams.get("card")??"",raw=url.searchParams.get("value")??"",quote=url.searchParams.get("quote")??"";
- const valid=Object.hasOwn(labels,card)&&/^-?\d{1,21}(\.\d{1,18})?([eE][+-]?\d{1,2})?$/.test(raw)&&Number.isFinite(Number(raw))&&Math.abs(Number(raw))<=1e21&&["SOL","USDC"].includes(quote);
+ const valid=Object.hasOwn(labels,card)&&/^-?\d{1,21}(\.\d{1,18})?([eE][+-]?\d{1,2})?$/.test(raw)&&Number.isFinite(Number(raw))&&Math.abs(Number(raw))<=1e21&&["SOL","USDC","USD"].includes(quote);
  const loaded=Number(url.searchParams.get("loaded")??0),found=Number(url.searchParams.get("found")??0);
  const sample=valid&&Number.isSafeInteger(loaded)&&Number.isSafeInteger(found)&&loaded>0&&found>=loaded;
  const day=(k:string)=>{const d=url.searchParams.get(k)??"";return /^\d{4}-\d{2}-\d{2}$/.test(d)?d:"";};
