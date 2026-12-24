@@ -327,12 +327,12 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
   // Fallback per-receipt cache does two Cache API operations per item.
   // Cloudflare Workers Paid permits 1000 shared cache/subrequest calls per
   // invocation. Leave the upstream read itself room; this is transport-only.
-  const fallbackBatch=ownedRpc?Math.min(batchSize,Math.floor((1000-1)/2)):batchSize;
+  const fallbackBatch=ownedRpc?Math.min(batchSize,Math.floor(1000/(2+2/100))-1):batchSize;
   // Adapt individual request sizes from observed latency instead of assuming
   // that the biggest physically allowable batch is the fastest cold request.
-  // 128 cold receipts took 12s; eight requests concurrently delivered 1024
+  // Provider-native batches avoid >100-request per-item HTTP fanout; eight concurrent requests previously delivered 1024
   // in <19s. Warm batches grow; slow or throttled batches shrink.
-  let windowSize=ownedRpc?Math.min(fallbackBatch,128):fallbackBatch;
+  let windowSize=ownedRpc?Math.min(fallbackBatch,100):fallbackBatch;
   const transportMax=(size:number)=>ownedRpc?Math.max(1,Math.floor(8000/(Math.max(1,size)*4))):1;
   let target=ownedRpc?Math.min(8,transportMax(windowSize)):1,nextOffset=0,keyCounter=0,observedThrottle=throttleEpoch;
   const active=new Map<number,{promise:Promise<Work>;size:number}>();

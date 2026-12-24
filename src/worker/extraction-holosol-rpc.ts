@@ -32,7 +32,14 @@ async function upstream(calls:Call[],key:string,signal:AbortSignal):Promise<Map<
  // The edge root actually supports 10k signatures with owner auth. The
  // documented machine alias can hit a native 1000 cap, so reserve it for
  // small requests or explicit edge transport failures (same entitlement).
- {const edge=new AbortController();const abort=()=>edge.abort();signal.addEventListener('abort',abort,{once:true});const timer=setTimeout(abort,25000);try{r=await fetch(EDGE_ENDPOINT,{...options,signal:edge.signal});if(r.status===403||r.status>=500){await r.body?.cancel();r=await fetch(ENDPOINT,options);}}catch(e){if(signal.aborted)throw e;r=await fetch(ENDPOINT,options);}finally{clearTimeout(timer);signal.removeEventListener('abort',abort);}}
+ {const edge=new AbortController();const abort=()=>edge.abort();signal.addEventListener('abort',abort,{once:true});
+  // Holosol's own heavy/archive native batch route allows 45s. Do not
+  // prematurely abort at 25s and launch duplicate archival work.
+  const timer=setTimeout(abort,calls.some(c=>c.method==='getTransaction')?47_000:25_000);
+  try{r=await fetch(EDGE_ENDPOINT,{...options,signal:edge.signal});if(r.status===403||r.status>=500){await r.body?.cancel();r=await fetch(ENDPOINT,options);}}
+  catch(e){if(signal.aborted||edge.signal.aborted&&calls.some(c=>c.method==='getTransaction'))throw e;r=await fetch(ENDPOINT,options);}
+  finally{clearTimeout(timer);signal.removeEventListener('abort',abort);}
+ }
  if(!r.ok)throw new Error(r.status===401||r.status===403?'Holosol owner credential rejected':r.status===402?'Holosol credit required; no payment made':r.status===429?'Holosol upstream busy':'Holosol upstream HTTP '+r.status);
  const parsed=JSON.parse(await readBounded(r.body,MAX_RESPONSE));const arr=Array.isArray(parsed)?parsed:[parsed];const result=new Map<number,Result>();const expected=new Set(calls.map(c=>c.id));
  for(const x of arr)if(object(x)&&x.jsonrpc==='2.0'&&positive(x.id)&&!result.has(x.id)&&expected.has(x.id)){if(object(x.error)){const code=Number.isSafeInteger(x.error.code)?x.error.code:-32005;const message=typeof x.error.message==='string'&&/^Invalid limit; max 1000$/i.test(x.error.message)?'Invalid limit; max 1000':typeof x.error.message==='string'&&/too many inputs|max(?:imum)? (?:of )?100 accounts|maximum number of accounts/i.test(x.error.message)?'Account request limit':`Holosol RPC ${code}`;result.set(x.id,error(x.id,code,message));}else if(Object.hasOwn(x,'result'))result.set(x.id,{jsonrpc:'2.0',id:x.id,result:x.result});}
@@ -71,7 +78,20 @@ export async function handleHolosolExtractionRpc(request:Request,apiKey?:string,
   // Cache by method+normalized parameters, independently from public fallback;
   // avoid one upstream request per hit. Bounded groups protect cache I/O.
   for(let i=0;i<valid.length;i+=16)await Promise.all(valid.slice(i,i+16).map(async c=>{const ck=await cacheKey(c,origin,'__extraction_holosol_cache_v1');keys.set(c.id,ck);if(cache)try{const hit=await cache.match(ck);if(hit){const v=await hit.json();if(validResult(c,v)){found.set(c.id,{jsonrpc:'2.0',id:c.id,result:v});return;}}}catch{}misses.push(c);}));
-  let upstreamHits=0;if(misses.length){if(!admitMisses(peer,misses.reduce((sum,c)=>sum+work(c),0)))return reply({error:'Holosol wallet cache is busy; retry the same page shortly. Total history is not capped.'},429,{'retry-after':'2'});const r=await upstream(misses,apiKey,controller.signal);upstreamHits=misses.length;for(const c of misses){let v=r.get(c.id)??error(c.id,-32005,'Holosol omitted result');if(v.error)v=await recoverLarge(c,v,apiKey,controller.signal);if(!v.error&&!validResult(c,v.result))v=error(c.id,-32019,'Holosol result absent/malformed; coverage unknown');found.set(c.id,v);if(!v.error&&cache){const encoded=JSON.stringify(v.result);if(encoded.length<8*1024*1024)cacheWrites.push({key:keys.get(c.id)!,encoded,ttl:cacheTTL(c)});}}}
+  let upstreamHits=0;if(misses.length){if(!admitMisses(peer,misses.reduce((sum,c)=>sum+work(c),0)))return reply({error:'Holosol wallet cache is busy; retry the same page shortly. Total history is not capped.'},429,{'retry-after':'2'});// Holosol x402.ts native path switches to per-item HTTP fan-out above
+  // 100 calls. Keep *cold transaction misses* on native batch transport
+  // and merge independent results, not a whole-page success/fail gate.
+  // This is a provider transport characteristic, not a wallet-history quota.
+  const groups:Call[][]=[];const txMisses=misses.filter(c=>c.method==='getTransaction'),other=misses.filter(c=>c.method!=='getTransaction');
+  if(other.length)groups.push(other);
+  for(let i=0;i<txMisses.length;i+=100)groups.push(txMisses.slice(i,i+100));
+  const outcomes=await Promise.allSettled(groups.map(g=>upstream(g,apiKey,controller.signal)));
+  const r=new Map<number,Result>();for(let i=0;i<outcomes.length;i++){
+   const outcome=outcomes[i];if(outcome.status==='fulfilled'){for(const [id,v] of outcome.value)r.set(id,v);}
+   else if(groups[i].every(c=>c.method==='getTransaction')&&!/credential rejected|credit required/.test(String(outcome.reason))){for(const c of groups[i])r.set(c.id,error(c.id,-32019,'Archived receipt not yet available; retry missing receipt'));}
+   else throw outcome.reason;
+  }
+  upstreamHits=misses.length;for(const c of misses){let v=r.get(c.id)??error(c.id,-32005,'Holosol omitted result');if(v.error)v=await recoverLarge(c,v,apiKey,controller.signal);if(!v.error&&!validResult(c,v.result))v=error(c.id,-32019,'Holosol result absent/malformed; coverage unknown');found.set(c.id,v);if(!v.error&&cache){const encoded=JSON.stringify(v.result);if(encoded.length<8*1024*1024)cacheWrites.push({key:keys.get(c.id)!,encoded,ttl:cacheTTL(c)});}}}
   if(cache&&cacheWrites.length){const store=async()=>{for(let i=0;i<cacheWrites.length;i+=8)await Promise.allSettled(cacheWrites.slice(i,i+8).map(w=>cache.put(w.key,new Response(w.encoded,{headers:{'content-type':'application/json','cache-control':'public, max-age='+w.ttl}}))));};if(ctx)ctx.waitUntil(store());else await store();}
   const ordered=valid.map(c=>found.get(c.id)??error(c.id,-32005,'Holosol omitted result'));const encoded=JSON.stringify(batch?ordered:ordered[0]);if(new TextEncoder().encode(encoded).length>MAX_RESPONSE)return reply({error:'Response exceeds Worker byte envelope; split page or batch'},413);
   return new Response(encoded,{headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','x-extraction-provider':'holosol-owner-cache','x-extraction-cache-hits':String(valid.length-upstreamHits),'x-extraction-upstream-reads':String(upstreamHits)}});
