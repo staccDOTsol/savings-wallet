@@ -1,28 +1,28 @@
 {
-  "version": "1.0.29",
+  "version": "1.0.30",
   "signed": false,
-  "releaseUrl": "https://github.com/staccDOTsol/savings-wallet/releases/tag/v1.0.29",
-  "sourceCommit": "c21cd2e0714e0caa36f7ff1a255426b6caf794ac",
+  "releaseUrl": "https://github.com/staccDOTsol/savings-wallet/releases/tag/v1.0.30",
+  "sourceCommit": "7603ec1b33aadd272cba12c3859f6df0010c0d11",
   "chrome": {
     "label": "Chrome / Brave",
     "status": "unverified",
     "url": null,
-    "zipUrl": "/releases/1.0.29/swig-lping-wallet-chrome-brave-mv3.zip",
-    "sizeLabel": "508 KiB",
-    "sha256": "2508338cb4f66e69147f99b579f54c3dc927336cbbf906915f134c611116ea87"
+    "zipUrl": "/releases/1.0.30/swig-lping-wallet-chrome-brave-mv3.zip",
+    "sizeLabel": "509 KiB",
+    "sha256": "0df072d1d9678e482f6e837d372ab24bd76284e8fa1ac6bf255be5c0e737e428"
   },
   "firefox": {
     "label": "Firefox",
     "status": "unavailable",
     "url": null,
-    "zipUrl": "/releases/1.0.29/swig-lping-wallet-firefox-mv3.zip",
-    "sizeLabel": "508 KiB",
-    "sha256": "a39ebd3fbc73b93153a4bd2167b37c614ce699026cc2d7bf9ab603571a3755ee"
+    "zipUrl": "/releases/1.0.30/swig-lping-wallet-firefox-mv3.zip",
+    "sizeLabel": "509 KiB",
+    "sha256": "830e5dc05810c3dc82538dc6ad76411414f08a8637fb35eacbb7d13b81ffe1db"
   },
-  "sourceZipUrl": "/releases/1.0.29/swig-lping-wallet-source.zip",
-  "sourceSizeLabel": "324 KiB",
-  "sourceSha256": "f132693acc9e58d7f7be4c394d1f6e4329dc230610c7a33e9f944f5a846ee676",
-  "checksumsUrl": "/releases/1.0.29/SHA256SUMS",
-  "checksumsSha256": "900ef9e388137c75a5a62d551e271df16e2ec191e1885dd445e76c4edf6db004",
-  "updatedAt": "2026-12-24T00:43:39Z"
+  "sourceZipUrl": "/releases/1.0.30/swig-lping-wallet-source.zip",
+  "sourceSizeLabel": "330 KiB",
+  "sourceSha256": "c9149a7d1e35abdd1e0aca0d717a59fbcaadbdae565beb84e56a620d191e07b9",
+  "checksumsUrl": "/releases/1.0.30/SHA256SUMS",
+  "checksumsSha256": "cc89fa9da525d5edcff5d7a64d368b7538863311666c0072a29cd62de37bdf70",
+  "updatedAt": "2026-12-24T01:01:13.562060Z"
 }
