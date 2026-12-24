@@ -85,6 +85,7 @@ const SUPPORTED_FEATURES = [
   "solana:signAndSendTransaction",
   "solana:signTransactionV1",
   "solana:signAndSendTransactionV1",
+  "swig:signForCosignV1",
 ] as const;
 
 let connectedAccounts: readonly WalletAccountObj[] = Object.freeze([]);
@@ -162,6 +163,17 @@ async function signTxV1Fn(input: TxInput) {
     txBase64: encodeBase64(input.transaction),
     expectedAccount: boundAddress(),
   })) as { signedTransactionBase64: string };
+  return { signedTransaction: decodeBase64(res.signedTransactionBase64) };
+}
+
+async function signForCosignV1Fn(input: TxInput) {
+  const boundAddress = preflight([input]);
+  const res = (await sendBridge("signTransactionV1", {
+    txBase64: encodeBase64(input.transaction),
+    expectedAccount: boundAddress(),
+    returnForCosign: true,
+  })) as { signedTransactionBase64: string };
+  boundAddress();
   return { signedTransaction: decodeBase64(res.signedTransactionBase64) };
 }
 
@@ -248,6 +260,11 @@ const swigWalletStandard = {
       version: "1.0.0" as const,
       supportedTransactionVersions: [1] as const,
       signTransactionV1: signTxV1Fn,
+    },
+    "swig:signForCosignV1": {
+      version: "1.0.0" as const,
+      supportedTransactionVersions: [1] as const,
+      signForCosignV1: signForCosignV1Fn,
     },
     "solana:signAndSendTransactionV1": {
       version: "1.0.0" as const,

@@ -564,6 +564,7 @@ async function maybeWrapWithSwigSignV2(
   rpcUrl: string,
   autoSaveOpts?: { enabled: boolean; inBps: number; origin?: string },
   outerPayerPubkey: string = payerPubkey,
+  returnForCosign = false,
 ): Promise<SwigWrapResult> {
   const sm = await loadSignerMode();
   if (sm.mode !== "swig" || !sm.swigAddress || !sm.swigWalletAddress) {
@@ -573,6 +574,7 @@ async function maybeWrapWithSwigSignV2(
   let alreadySwig = false;
   let targetsSwigWallet = false;
   let v1Config: V1Config | undefined;
+  let cosigners: string[] = [];
 
   if (rawWire[0] === V1_VERSION_PREFIX) {
     const p = parseTransactionV1(rawWire);
@@ -585,7 +587,11 @@ async function maybeWrapWithSwigSignV2(
     const externalSigners = p.signerPubkeys.filter(
       (pk) => pk !== sm.swigWalletAddress && pk !== payerPubkey,
     );
-    if (externalSigners.length > 0) {
+    if (returnForCosign) {
+      if (p.signatures.some(sig => sig.some(b => b !== 0))) throw new RetryableApprovalError("Co-sign requests must start unsigned; sign the final outer message.");
+      if (p.signerPubkeys[0] !== sm.swigWalletAddress || externalSigners.length < 1) throw new RetryableApprovalError("Co-sign request must contain the connected Swig payer and ephemeral signers.");
+      cosigners = externalSigners;
+    } else if (externalSigners.length > 0) {
       const hasPreSigned = p.signatures.some(
         (sig, idx) =>
           p.signerPubkeys[idx] !== sm.swigWalletAddress &&
@@ -680,6 +686,12 @@ async function maybeWrapWithSwigSignV2(
 
   async function validateWrapped(wire: Uint8Array, sim: Awaited<ReturnType<typeof simulateTx>>) {
     const decoded = decodeTxSummary(wire);
+    if (returnForCosign) {
+      const expected = new Set([payerPubkey, outerPayerPubkey, ...cosigners]);
+      if (decoded.signerPubkeys.length !== expected.size || decoded.signerPubkeys.some(pk => !expected.has(pk))) {
+        throw new RetryableApprovalError("Swig wrapper changed the required co-signer set.");
+      }
+    }
     try { verifySwigFeePayer(decoded, payerPubkey, outerPayerPubkey, sim); }
     catch (e) { throw new RetryableApprovalError(e instanceof Error ? e.message : "Invalid fee payer"); }
     if (!sim.ok && /InsufficientFundsForFee/i.test(sim.err ?? "")) {
@@ -696,7 +708,7 @@ async function maybeWrapWithSwigSignV2(
   let autoSaveFallback: string | undefined;
 
   // Optional default-ON atomic side-by-side Auto-Save (lp-zap Tag 3 Memo noop -> Orca DNxvuj9c 12Nq lock forever!)
-  if (autoSaveOpts?.enabled && autoSaveOpts.inBps > 0 && !alreadyLpZap && !isLpingOrigin) {
+  if (!returnForCosign && autoSaveOpts?.enabled && autoSaveOpts.inBps > 0 && !alreadyLpZap && !isLpingOrigin) {
     try {
       const grossSol = inferGrossWsolFromInnerIxs(innerIxs, sm.swigWalletAddress);
       const append = await buildSwigAutoSaveAppendIxs({
@@ -937,8 +949,14 @@ async function executeApprovedAction(
         enabled: autoSaveOpts?.enabled ?? true,
         inBps: autoSaveOpts?.inBps ?? 45,
         origin: approval.origin,
-      }, feePayerPubkey);
+      }, feePayerPubkey, approval.returnForCosign === true);
+      if (approval.returnForCosign && !wrapped.wrappedInSwig) {
+        if (signerMode.mode === "swig") throw new RetryableApprovalError("Co-sign request must wrap the connected Swig wallet.");
+        const sim = await simulateTx(wrapped.wireBytes, { rpcUrl: cfg.rpcUrl });
+        if (!sim.ok) throw new RetryableApprovalError("Co-sign simulation failed: " + (sim.err ?? "unknown error"));
+      }
       const s = await signApprovedWrapped(wrapped);
+      if (approval.returnForCosign) return { signedTransactionBase64: encodeBase64(s) };
       if (wrapped.wrappedInSwig) {
         if (txs.length > 1) {
           throw new RetryableApprovalError(
@@ -1076,12 +1094,17 @@ async function handleBridgeRequest(origin: string, req: BridgeRequest): Promise<
   }
 
   const kind = req.method as ApprovalKind;
+  const returnForCosign = req.params?.returnForCosign === true;
+  if (returnForCosign && (kind !== "signTransactionV1" || !["https://jup.lping.fun", "https://vault.lping.fun", "https://arena.lping.fun"].includes(origin))) {
+    return makeReply(req.id, false, undefined, "Co-signing is restricted to first-party LP swap/lock applications.");
+  }
   const approval: PendingApproval = {
     id: makeApprovalId(),
     kind,
     origin,
     createdAt: Date.now(),
     expectedAccount: req.params?.expectedAccount,
+    ...(returnForCosign ? { returnForCosign: true as const } : {}),
   };
   await verifySelection(approval);
 
@@ -1100,6 +1123,12 @@ async function handleBridgeRequest(origin: string, req: BridgeRequest): Promise<
   }
 
   for (const encoded of approval.txsBase64 ?? []) {
+    if (returnForCosign) {
+      const summary = decodeTxSummary(decodeBase64(encoded));
+      if (summary.version !== 1 || summary.preSignedIndexes.length || summary.numRequiredSignatures < 2 || summary.feePayer !== approval.expectedAccount) {
+        return makeReply(req.id, false, undefined, "Co-sign request must be an unsigned v1 transaction with the connected payer and ephemeral signer(s).");
+      }
+    }
     checkTransactionAccount(
       approval.expectedAccount, approval.expectedPayer, decodeTxSummary(decodeBase64(encoded)), SWIG_PROGRAM_ID,
     );
@@ -1118,7 +1147,7 @@ async function handleBridgeRequest(origin: string, req: BridgeRequest): Promise<
     const isDirectSignOnly =
       kind === "signTransaction" || kind === "signTransactionV1" || kind === "signAllTransactions";
     const ruleActive =
-      !(sm.mode === "swig" && isDirectSignOnly) &&
+      !returnForCosign && !(sm.mode === "swig" && isDirectSignOnly) &&
       Boolean(cfg.autoApproveGlobal || cfg.autoApproveOrigins[origin]?.enabled);
     if (ruleActive) {
       const swigAddress = vault.getActiveAccount().swigAddress;
@@ -1408,7 +1437,7 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
       entry.inFlight = true;
       try {
         if (entry.approval.expectedAccount) await verifySelection(entry.approval);
-        if (msg.enableAutoApprove && !msg.feePayerPubkey && entry.approval.origin) {
+        if (msg.enableAutoApprove && !entry.approval.returnForCosign && !msg.feePayerPubkey && entry.approval.origin) {
           const cfg = await loadWalletConfig(vaultStorage);
           cfg.autoApproveOrigins[entry.approval.origin] = {
             enabled: true,

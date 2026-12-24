@@ -473,6 +473,7 @@ export function App({ mode }: AppProps) {
         setApproval({
           id: pending.id,
           expectedAccount: pending.expectedAccount,
+          returnForCosign: pending.returnForCosign,
           origin: pending.origin,
           kind:
             pending.kind === "signAndSendTransaction" || pending.kind === "signAndSendTransactionV1"

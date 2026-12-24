@@ -26,6 +26,8 @@ export interface PendingApproval {
   expectedAccount?: string;
   expectedPayer?: string;
   internalTrade?: true;
+  /** First-party request to return the exact approved outer message for ephemeral co-signing. */
+  returnForCosign?: true;
   /** Base64 wire transactions (1+ for signAllTransactions) */
   txsBase64?: string[];
   /** Base64 message bytes for signMessage */
@@ -70,6 +72,7 @@ export interface BridgeRequest {
     messageBase64?: string;
     txBase64?: string;
     txsBase64?: string[];
+    returnForCosign?: true;
     appId?: string;
   };
 }

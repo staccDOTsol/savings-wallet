@@ -1,4 +1,4 @@
-# Savings Wallet 1.0.27
+# Savings Wallet 1.0.28
 
 **Unsigned direct downloads.** These developer packages are independent of store review. Verify the SHA-256 sums before loading them. Use an empty browser profile. Never enter a recovery phrase for a connection test.
 

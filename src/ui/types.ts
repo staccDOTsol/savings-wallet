@@ -152,6 +152,7 @@ export interface AutoSavePreview {
 export interface ApprovalRequest {
   connection?: boolean;
   expectedAccount?: string;
+  returnForCosign?: true;
   id: string;
   origin: string;
   kind: "signTransaction" | "signAndSendTransaction" | "signAllTransactions" | "signMessage" | "inAppPreview";

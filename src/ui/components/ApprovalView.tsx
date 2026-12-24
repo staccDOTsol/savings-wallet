@@ -369,7 +369,7 @@ export function ApprovalView({
     );
   }
 
-  const ctaLabel = readOnly
+  const ctaLabel = request.returnForCosign && !readOnly ? (busy ? "Signing approved message…" : needsUnlock ? "Unlock & approve co-sign" : "Approve & return for co-sign") : readOnly
     ? "Preview Only (Watch Wallet)"
     : busy
       ? directBroadcastSwig
@@ -527,6 +527,7 @@ export function ApprovalView({
             </div>
           )}
 
+          {request.returnForCosign && <div className="sw-well">The app will sign its fresh position mint(s) against the approved final wire, then broadcast. Your authority signs only the simulated final message.</div>}
           <div className="sw-well">
             <div className="sw-kv">
               <span className="sw-kv-k">Network fee</span>
