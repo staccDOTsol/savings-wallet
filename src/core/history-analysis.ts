@@ -298,6 +298,8 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  const scanAccounts=new Set(wallets), scanned=new Set<string>(), touched=new Set<string>(), cursors=new Map<string,string>(), loaded=new Set<string>();
  const attempted=new Set<string>(),retried=new Set<string>();
  const localScope=ownedRpc?receiptScope(wallets):null;
+ const cachedCandidates=new Map<string,TxAnalysis>();
+ const restoreTx=(tx:TxAnalysis)=>{if(loaded.has(tx.signature))return false;sigs.set(tx.signature,{signature:tx.signature,slot:tx.slot,blockTime:tx.time});loaded.add(tx.signature);attempted.add(tx.signature);transactions.push(tx);for(const a of tx.ownedAccounts)if(isValidPubkey(a))scanAccounts.add(a);return true;};
  const chainOrder=new Map<number,Map<string,number>>();const mintDecimals=new Map<string,number>(),triedMints=new Set<string>();
  const order=()=>transactions.sort((a,b)=>a.slot-b.slot||((chainOrder.get(a.slot)?.get(a.signature)??0)-(chainOrder.get(b.slot)?.get(b.signature)??0)));
  type ReceiptCall={jsonrpc:string;id:number;method:string;params:unknown[]};
@@ -381,12 +383,18 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  };
 
  try {
- if(localScope&&max===0){
+ if(localScope){
   progress.detail="Restoring verified local receipts, then checking current signatures.";update();
   const restored=await loadLocalReceipts(localScope);
   if(!opts.signal.aborted&&restored.length){
-   for(const tx of restored){if(loaded.has(tx.signature))continue;sigs.set(tx.signature,{signature:tx.signature,slot:tx.slot,blockTime:tx.time});loaded.add(tx.signature);attempted.add(tx.signature);transactions.push(tx);for(const a of tx.ownedAccounts)if(isValidPubkey(a))scanAccounts.add(a);}
-   progress.restored=loaded.size;progress.loaded=loaded.size;progress.discovered=sigs.size;progress.missing=0;update();opts.onPartial?.(order().slice());
+   if(max===0){
+    for(const tx of restored)restoreTx(tx);
+    progress.restored=loaded.size;progress.loaded=loaded.size;progress.discovered=sigs.size;progress.missing=0;update();opts.onPartial?.(order().slice());
+   }else{
+    // A bounded preview must match the newly discovered signature set; it
+    // cannot silently select older cached receipts outside the preview.
+    for(const tx of restored)cachedCandidates.set(tx.signature,tx);
+   }
   }
  }
  // Current token accounts plus accounts discovered in historical transaction metadata (including closed
@@ -405,8 +413,13 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
   progress.detail="Discovering next signature page.";update();
   const page=await call<Sig[]>("getSignaturesForAddress",[w,{limit:max>0?Math.min(pageSize,max-sigs.size):pageSize,commitment:"finalized",...(before?{before}:{})}]);
   touched.add(w);progress.accounts=touched.size;progress.pages++;
-  for(const r of page)if(typeof r.signature==="string")sigs.set(r.signature,r);
-  progress.discovered=sigs.size;progress.missing=sigs.size-loaded.size;update();
+  let restoredThisPage=0;
+  for(const r of page)if(typeof r.signature==="string"){
+   sigs.set(r.signature,r);
+   const cached=cachedCandidates.get(r.signature);if(cached&&cached.slot===r.slot&&restoreTx(cached)){restoredThisPage++;cachedCandidates.delete(r.signature);}
+  }
+  if(restoredThisPage){progress.restored=(progress.restored??0)+restoredThisPage;progress.loaded=loaded.size;}
+  progress.discovered=sigs.size;progress.missing=sigs.size-loaded.size;update();if(restoredThisPage)opts.onPartial?.(order().slice());
   if(page.length===0)scanned.add(w);
   else {const last=page.at(-1)?.signature;if(!last||before===last)throw Error("RPC pagination did not advance.");cursors.set(w,last);}
   if(max>0&&sigs.size>=max)historyEnded=false;
