@@ -466,7 +466,7 @@ function withHeaders(res: Response, extra: Record<string, string>): Response {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?:{waitUntil(p:Promise<unknown>):void}): Promise<Response> {
     const url = new URL(request.url);
     const origin = (env.SITE_URL ?? SITE_URL).replace(/\/$/, "");
     const path = url.pathname;
@@ -475,7 +475,7 @@ export default {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
-    if (path === "/api/extraction-holosol-rpc") return handleHolosolExtractionRpc(request, env.HOLOSOL_READ_API_KEY);
+    if (path === "/api/extraction-holosol-rpc") return handleHolosolExtractionRpc(request, env.HOLOSOL_READ_API_KEY, ctx);
     if (path === "/api/extraction-rpc") return handleExtractionRpc(request);
     if (path === "/api/extraction-prices") return handleExtractionPrices(request);
 
