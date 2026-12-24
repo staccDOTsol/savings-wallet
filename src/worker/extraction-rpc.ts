@@ -88,8 +88,11 @@ async function lookup(call:Call,origin:string):Promise<Reply>{
  let trustedEmpty:Reply|null=null;
  for(const endpoint of PUBLIC_PROVIDERS){
   if((providerCooldown.get(endpoint.label)??0)>Date.now()){attempts.push({provider:endpoint.label,status:"cooldown"});continue;}
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),6500);
+  let stage="fetch";
   try{
-   const r=await fetch(endpoint.url,{method:"POST",headers:{"content-type":"application/json","accept":"application/json"},body:JSON.stringify(call),signal:AbortSignal.timeout(6500),redirect:"error"});
+   const r=await fetch(endpoint.url,{method:"POST",headers:{"content-type":"application/json","accept":"application/json"},body:JSON.stringify(call),signal:controller.signal,redirect:"error"});
    if(!r.ok){
     attempts.push({provider:endpoint.label,status:r.status});
     // Respect provider rejection and rate limits. Don't repeatedly hit a
@@ -98,6 +101,7 @@ async function lookup(call:Call,origin:string):Promise<Reply>{
     else if(r.status===429)providerCooldown.set(endpoint.label,Date.now()+Math.max(10000,(Number(r.headers.get("retry-after"))||10)*1000));
     continue;
    }
+   stage="decode";
    const data:unknown=JSON.parse(await readBounded(r.body,MAX_RESPONSE_BYTES));
    if(!obj(data)||data.id!==call.id||data.jsonrpc!=="2.0"){attempts.push({provider:endpoint.label,status:"malformed"});continue;}
    if(obj(data.error)){attempts.push({provider:endpoint.label,status:r.status,rpcCode:Number.isSafeInteger(data.error.code)?Number(data.error.code):-32005});continue;}
@@ -112,7 +116,7 @@ async function lookup(call:Call,origin:string):Promise<Reply>{
    }
    if(cache&&ck){try{const encoded=JSON.stringify(result);if(encoded.length<2*1024*1024)await cache.put(ck,new Response(encoded,{headers:{"content-type":"application/json","cache-control":"public, max-age="+cacheTTL(call.method)}}));}catch{/* no cache dependency */}}
    return {jsonrpc:"2.0",id:call.id,result};
-  }catch{attempts.push({provider:endpoint.label,status:"network"});}
+  }catch(e){attempts.push({provider:endpoint.label,status:"network",outcome:stage+":"+(controller.signal.aborted?"timeout":e instanceof TypeError?"type-error":e instanceof SyntaxError?"invalid-json":"upstream-error")});}finally{clearTimeout(timer);}
  }
  if(trustedEmpty)return trustedEmpty;
  return {jsonrpc:"2.0",id:call.id,error:{code:-32005,message:"Public mainnet read unavailable or inconclusive; no payment attempted",data:{providers:attempts}}};
