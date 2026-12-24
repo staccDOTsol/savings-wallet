@@ -14,7 +14,7 @@ function safeDownload(name:string,body:string,type:string){const a=document.crea
 export default function ExtractionParty({wallets:activeWallets,onBack}:{wallets:string[];onBack:()=>void}){
  const [walletInput,setWalletInput]=useState(getPublicWallets()||activeWallets.filter(Boolean).join(", "));
  const [rpc,setRpc]=useState("https://holosol.xyz/rpc"),[apiKey,setApiKey]=useState("");const [fallback,setFallback]=useState(false),[authKind,setAuthKind]=useState<"prepaid"|"fleet">("prepaid");
- const [limit,setLimit]=useState(()=>getPublicWallets()?100:0),[page,setPage]=useState(10000),[batch,setBatch]=useState(128),[bps,setBps]=useState(45);
+ const [limit,setLimit]=useState(()=>getPublicWallets()?100:0),[page,setPage]=useState(10000),[batch,setBatch]=useState(10000),[bps,setBps]=useState(45);
  const [txs,setTxs]=useState<TxAnalysis[]>([]),[progress,setProgress]=useState(initial),[busy,setBusy]=useState(false),[started,setStarted]=useState(false);
  const [error,setError]=useState(""),[copy,setCopy]=useState(""),[shareWallets,setShareWallets]=useState<string[]>([]);
  const shared=(new URL(location.href)).searchParams;const publicShareParams=new URLSearchParams();for(const k of ["wallet","card","value","quote","loaded","found","from","to"]){const v=shared.get(k);if(v!==null)publicShareParams.set(k,v);}
@@ -58,7 +58,7 @@ export default function ExtractionParty({wallets:activeWallets,onBack}:{wallets:
   if(!addrs.length||addrs.some(a=>!isValidPubkey(a))){setError("Enter valid Solana public addresses (EOA/SWIG).");return;}
   if(!Number.isSafeInteger(page)||page<1||!Number.isSafeInteger(batch)||batch<1||!Number.isSafeInteger(limit)||limit<0){setError("Enter positive integer page/batch sizes and a nonnegative transaction budget.");return;}
   setBusy(true);setStarted(true);setShareWallets(addrs);setTxs([]);setProgress(initial);const c=new AbortController();ctl.current=c;
-  try {const result=await scanHistory({wallets:addrs,rpc,apiKey:apiKey.trim()||undefined,allowPublicFallback:fallback,provider:!apiKey.trim()&&rpc==="https://holosol.xyz/rpc"?"owned":"holosol",authKind,pageSize:automatic?100:page,batchSize:automatic?16:batch,maxTransactions:automatic?100:limit,signal:c.signal,onProgress:setProgress,onPartial:setTxs});setTxs(result.transactions);setProgress(result.progress);}
+  try {const result=await scanHistory({wallets:addrs,rpc,apiKey:apiKey.trim()||undefined,allowPublicFallback:fallback,provider:!apiKey.trim()&&rpc==="https://holosol.xyz/rpc"?"owned":"holosol",authKind,pageSize:automatic?100:page,batchSize:automatic?100:batch,maxTransactions:automatic?100:limit,signal:c.signal,onProgress:setProgress,onPartial:setTxs});setTxs(result.transactions);setProgress(result.progress);}
   catch(e){setError(e instanceof Error?e.message:"History scan failed");}
   finally{ctl.current=null;setBusy(false);}
  }
@@ -82,10 +82,10 @@ export default function ExtractionParty({wallets:activeWallets,onBack}:{wallets:
     <label><span><input type="checkbox" checked={fallback} disabled={busy} onChange={e=>setFallback(e.target.checked)}/> Free public Solana RPC fallback if anonymous Holosol is unfunded (smaller provider limits; no hidden payment)</span></label>
     <div className="ep-grid ep-three">
      <label>Signature page<input type="number" min={1} value={page} onChange={e=>setPage(Number(e.target.value))} disabled={busy}/></label>
-     <label>RPC batch<input type="number" min={1} value={batch} onChange={e=>setBatch(Number(e.target.value))} disabled={busy}/></label>
+     <label>Preferred receipt batch<input type="number" min={1} value={batch} onChange={e=>setBatch(Number(e.target.value))} disabled={busy}/></label>
      <label>Tx budget (0 = all)<input type="number" min={0} value={limit} onChange={e=>setLimit(Number(e.target.value))} disabled={busy}/></label>
     </div>
-    <p>Holosol documents any-size signature pages, JSON-RPC batches, and ordered getMultipleAccounts auto-chunking. Public fallback limits are smaller (1,000 signatures and bounded requests). A funded read session consumes existing credits; no payments are initiated. Credentials stay in browser memory, never in share URLs. <a href="https://holosol.xyz/docs" target="_blank" rel="noreferrer">RPC docs ↗</a></p>
+    <p>Holosol documents any-size signature pages, JSON-RPC batches, and ordered getMultipleAccounts auto-chunking. Owned proxy streams large receipt batches; only actual transport resource limits cause subdivision. Public fallback limits are smaller (1,000 signatures and bounded requests). A funded read session consumes existing credits; no payments are initiated. Credentials stay in browser memory, never in share URLs. <a href="https://holosol.xyz/docs" target="_blank" rel="noreferrer">RPC docs ↗</a></p>
    </details>
    <div className="ep-action"><button type="submit" className="ep-go" disabled={busy}>{busy?"Digging receipts…":"SHOW ME THE DAMAGE ↗"}</button>{busy&&<button type="button" className="ep-small" onClick={()=>ctl.current?.abort()}>Stop</button>}</div>
    {error&&<p role="alert" className="ep-warn">{error}</p>}
