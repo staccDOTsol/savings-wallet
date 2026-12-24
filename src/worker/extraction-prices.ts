@@ -22,6 +22,14 @@ export async function handleExtractionPrices(request:Request):Promise<Response>{
    for(const m of mints)if(!data[m]){const v=price(live.prices[m]);if(v!==null)mark(m,v,"Owned LPing JUP · Jupiter v3",new Date(asOf).toISOString());}
   }
  }catch{}
+ const toro="Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt";
+ // A reserve-backed token has a directly observed owned NAV. This is a
+ // valuation, not an executable swap price; do not pick an empty pool.
+ if(mints.includes(toro)&&!data[toro])try{
+  const state=await getJson("https://torosol.fun/api/state") as {fetchedAt?:string;prices?:{navUsd?:number};epoch?:{poolLastUpdateEpoch?:number;needsEpochCrank?:boolean}};
+  const asOf=Date.parse(state.fetchedAt??""),v=price(state.prices?.navUsd);
+  if(v!==null&&Number.isFinite(asOf)&&asOf<=now+10000&&now-asOf<120000)mark(toro,v,"Owned toroSOL · reported reserve NAV (not spot)"+(state.epoch?.needsEpochCrank?" · epoch update pending":""),new Date(asOf).toISOString());
+ }catch{}
  // The owned JUP state currently publishes a finite mint set. Explicitly
  // attributed public spot fallbacks preserve coverage without pretending
  // the currently keyless Atlas compatibility surface produced live prices.
@@ -36,5 +44,5 @@ export async function handleExtractionPrices(request:Request):Promise<Response>{
  }catch{}
  // Evict expired marks rather than allowing a growing user-defined mint cache.
  for(const [m,v] of cache)if(now-Date.parse(v.asOf)>120000)cache.delete(m);
- return fmt({prices:data,missing:mints.filter(m=>!data[m]),valuation:"current USD spot equivalents; owned LPing JUP state first, explicitly attributed public price fallback"});
+ return fmt({prices:data,missing:mints.filter(m=>!data[m]),valuation:"USD valuation equivalents; owned LPing JUP spot and toroSOL reported reserve NAV first, explicitly attributed public price fallback"});
 }
