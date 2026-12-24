@@ -26,7 +26,9 @@ const JITO_TIPS = new Set([
 ]);
 const PRECOMPILES = new Set(["Ed25519SigVerify111111111111111111111111111","KeccakSecp256k11111111111111111111111111111","Secp256r1SigVerify1111111111111111111111111"]);
 const ANCHOR_EVENT_CPI = [228,69,165,46,81,203,154,29];
-const QUOTES = new Set([SOL_MINT, USDC_MINT]);
+const USDT_MINT="Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
+const QUOTES = new Set([SOL_MINT, USDC_MINT, USDT_MINT]);
+const SAVINGS_QUOTES = new Set([SOL_MINT,USDC_MINT]);
 
 export type ParsedIx = {programId:string; accounts?:string[]; data?:string; parsed?:{type:string;info:Record<string,unknown>}; stackHeight?:number | null};
 type Key = string | {pubkey:string;signer?:boolean;writable?:boolean};
@@ -86,7 +88,7 @@ export function analyzeTx(tx:HistoryTx,wallets:Set<string>,extraDecimals:Readonl
  const tokenAccounts=new Map<string,{mint:string;decimals:number;owner?:string}>();
  const ownerByIndex=new Map<number,string>();
  for(const b of balances){if(b.owner)ownerByIndex.set(b.accountIndex,b.owner);if(keys[b.accountIndex])tokenAccounts.set(keys[b.accountIndex],{mint:b.mint,decimals:b.uiTokenAmount.decimals,owner:b.owner});}
- const mintDec=new Map<string,number>([...extraDecimals,[SOL_MINT,9],[USDC_MINT,6]]);
+ const mintDec=new Map<string,number>([...extraDecimals,[SOL_MINT,9],[USDC_MINT,6],[USDT_MINT,6]]);
  for(const b of balances){mintDec.set(b.mint,b.uiTokenAmount.decimals);}
  const opening=new Map<string,Delta>();
  for(const b of meta.preTokenBalances??[])if(wallets.has(b.owner??ownerByIndex.get(b.accountIndex)??"")){const amount=bigint(b.uiTokenAmount.amount);if(amount!==null){const old=opening.get(b.mint);opening.set(b.mint,{mint:b.mint,decimals:b.uiTokenAmount.decimals,amount:(old?.amount??0n)+amount});}}
@@ -194,7 +196,7 @@ export function analyzeTx(tx:HistoryTx,wallets:Set<string>,extraDecimals:Readonl
  out.ambiguous=activeTrade.length>0&&!out.trade;
  // Cover stable-to-stable (SOL/USDC included) too; only actual two-leg observed swaps.
  if(activeTrade.length>0&&out.deltas.length===2&&out.deltas[0].amount*out.deltas[1].amount<0n&&signed)
-  out.replayLegs=out.deltas.filter(d=>QUOTES.has(d.mint));
+  out.replayLegs=out.deltas.filter(d=>SAVINGS_QUOTES.has(d.mint));
  if(out.trade&&!out.replayLegs.some(d=>d.mint===out.trade!.quote))
   out.replayLegs.push({mint:out.trade.quote,decimals:out.trade.quoteDecimals,amount:out.trade.quoteAmount});
  return out;
@@ -202,25 +204,28 @@ export function analyzeTx(tx:HistoryTx,wallets:Set<string>,extraDecimals:Readonl
 
 export type BasisRow={asset:string;quote:string;qty:number;cost:number;realized:number;lastPrice:number;lastTime:number;unknownQty:number};
 export type Realized={asset:string;quote:string;pnl:number;time:number;signature:string;price:number;amount:number};
-export type HistorySummary={totalNetwork:bigint;base:bigint;priority:bigint;unsplit:bigint;tips:bigint;fees:FeeLine[];unknownFeeTx:number;ambiguousTx:number;rows:BasisRow[];realizations:Realized[];replay:{mint:string;decimals:number;saved:bigint;rake:bigint;trades:number}[];worstFumble:{asset:string;quote:string;value:number;time:number;laterTime:number}|null;monthly:{month:string;quote:string;pnl:number;trades:number}[];};
+export type Fumble={asset:string;quote:string;value:number;time:number;laterTime:number};
+export type HistorySummary={totalNetwork:bigint;base:bigint;priority:bigint;unsplit:bigint;tips:bigint;fees:FeeLine[];unknownFeeTx:number;ambiguousTx:number;rows:BasisRow[];realizations:Realized[];replay:{mint:string;decimals:number;saved:bigint;rake:bigint;trades:number}[];worstFumble:Fumble|null;worstFumbles:Fumble[];monthly:{month:string;quote:string;pnl:number;trades:number}[];};
 export function summarize(txs:TxAnalysis[],bps=45):HistorySummary{
- const s:HistorySummary={totalNetwork:0n,base:0n,priority:0n,unsplit:0n,tips:0n,fees:[],unknownFeeTx:0,ambiguousTx:0,rows:[],realizations:[],replay:[],worstFumble:null,monthly:[]};
+ const s:HistorySummary={totalNetwork:0n,base:0n,priority:0n,unsplit:0n,tips:0n,fees:[],unknownFeeTx:0,ambiguousTx:0,rows:[],realizations:[],replay:[],worstFumble:null,worstFumbles:[],monthly:[]};
  const basis=new Map<string,BasisRow>(), unknown=new Map<string,number>();
  const replay=new Map<string,HistorySummary["replay"][number]>();
  const daily=new Map<string,HistorySummary["monthly"][number]>();
- const sells:Trade[]=[];
+ const tradesByPair=new Map<string,Trade[]>();
+ const basisByAsset=new Map<string,BasisRow[]>();
+ const forAsset=(mint:string)=>basisByAsset.get(mint)??[];
  const ordered=[...txs].sort((a,b)=>a.slot-b.slot||(a.time??0)-(b.time??0)); // caller preserves chain order within slot
  for(const t of ordered){
   s.totalNetwork+=t.networkFee;s.base+=t.baseFee;s.priority+=t.priorityFee;s.unsplit+=t.unsplitFee;s.tips+=t.tip;s.fees.push(...t.fees);s.unknownFeeTx+=Number(t.unknownFee);s.ambiguousTx+=Number(t.ambiguous);
   if(t.failed)continue;
   // A first observed nonzero pre-balance (or subsequently observed unaccounted
   // inventory) is not a purchase in this scan. Its basis is unknown.
-  for(const d of t.openingBalances){if(QUOTES.has(d.mint))continue;const observed=qty(d.amount,d.decimals),known=[...basis.values()].filter(r=>r.asset===d.mint).reduce((n,r)=>n+r.qty,0),u=unknown.get(d.mint)??0;
+  for(const d of t.openingBalances){if(QUOTES.has(d.mint))continue;const observed=qty(d.amount,d.decimals),known=forAsset(d.mint).reduce((n,r)=>n+r.qty,0),u=unknown.get(d.mint)??0;
    if(observed>known+u+Math.max(1e-12,observed*1e-12))unknown.set(d.mint,observed-known);
   }
   for(const d of t.deltas){if(t.trade&&(d.mint===t.trade.asset||d.mint===t.trade.quote))continue;if(QUOTES.has(d.mint))continue;const delta=qty(d.amount,d.decimals);
    // A transferred asset destroys provenance of the outgoing cost basis unless we know its origin.
-   if(delta<0){let remaining=-delta;const u=unknown.get(d.mint)??0,rows=[...basis.values()].filter(r=>r.asset===d.mint&&r.qty>0);
+   if(delta<0){let remaining=-delta;const u=unknown.get(d.mint)??0,rows=forAsset(d.mint).filter(r=>r.qty>0);
     if(u>0||rows.length>1){const total=u+rows.reduce((n,r)=>n+r.qty,0);for(const r of rows){r.qty=0;r.cost=0;}unknown.set(d.mint,Math.max(0,total-remaining));}
     else for(const r of rows){const n=Math.min(r.qty,remaining);r.cost*=r.qty>0?(r.qty-n)/r.qty:0;r.qty-=n;remaining-=n;}}
 
@@ -229,11 +234,12 @@ export function summarize(txs:TxAnalysis[],bps=45):HistorySummary{
   if(!t.alreadySaved){for(const leg of t.replayLegs){const lock=abs(leg.amount)*BigInt(bps)/10000n;if(lock>0n){const rake=lock/10n;const p=replay.get(leg.mint)??{mint:leg.mint,decimals:leg.decimals,saved:0n,rake:0n,trades:0};p.saved+=lock-rake;p.rake+=rake;p.trades++;replay.set(leg.mint,p);}}}
   const tr=t.trade;if(!tr)continue;
   const k=tr.asset+":"+tr.quote, amount=qty(tr.assetAmount,tr.assetDecimals), cost=qty(tr.quoteAmount,tr.quoteDecimals);
-  let r=basis.get(k);if(!r){r={asset:tr.asset,quote:tr.quote,qty:0,cost:0,realized:0,lastPrice:tr.price,lastTime:tr.time,unknownQty:0};basis.set(k,r);}
+  let r=basis.get(k);if(!r){r={asset:tr.asset,quote:tr.quote,qty:0,cost:0,realized:0,lastPrice:tr.price,lastTime:tr.time,unknownQty:0};basis.set(k,r);basisByAsset.set(tr.asset,[...forAsset(tr.asset),r]);}
+  const pair=tradesByPair.get(k)??[];pair.push(tr);tradesByPair.set(k,pair);
   r.lastPrice=tr.price;r.lastTime=tr.time;
   if(tr.side==="buy"){r.qty+=amount;r.cost+=cost;}
   else {
-   const otherBasis=[...basis.values()].some(x=>x.asset===tr.asset&&x.quote!==tr.quote&&x.qty>1e-12);
+   const otherBasis=forAsset(tr.asset).some(x=>x.quote!==tr.quote&&x.qty>1e-12);
    const u=unknown.get(tr.asset)??0;
    // Unknown opening/transferred lots and cross-quote positions cannot be assigned a cost basis.
    if(u<=1e-12&&!otherBasis&&amount<=r.qty+1e-12&&r.qty>0){
@@ -242,14 +248,32 @@ export function summarize(txs:TxAnalysis[],bps=45):HistorySummary{
     const month=new Date(tr.time*1000).toISOString().slice(0,7),mk=month+":"+tr.quote;const m=daily.get(mk)??{month,quote:tr.quote,pnl:0,trades:0};m.pnl+=pnl;m.trades++;daily.set(mk,m);
    } else {
     // Unknown lot assignment: remove affected known basis conservatively and do not recognize P&L.
-    const previousTotal=u+[...basis.values()].filter(x=>x.asset===tr.asset).reduce((n,x)=>n+x.qty,0);
-    for(const x of basis.values())if(x.asset===tr.asset){x.qty=0;x.cost=0;}
+    const previousTotal=u+forAsset(tr.asset).reduce((n,x)=>n+x.qty,0);
+    for(const x of forAsset(tr.asset)){x.qty=0;x.cost=0;}
     unknown.set(tr.asset,Math.max(0,previousTotal-amount));r.unknownQty+=amount;
    }
-   sells.push(tr);
   }
-  for(const old of sells)if(old.asset===tr.asset&&old.quote===tr.quote&&old.time<tr.time&&tr.price>old.price){const value=(tr.price-old.price)*qty(old.assetAmount,old.assetDecimals);if(!s.worstFumble||s.worstFumble.quote===tr.quote&&value>s.worstFumble.value)s.worstFumble={asset:tr.asset,quote:tr.quote,value,time:old.time,laterTime:tr.time};}
  }
+ // Select the maximum later observed execution within each pair without
+ // rescanning every prior sell for every single receipt. Preserve chain
+ // chronology and strictly later timestamps, even if blockTime is irregular.
+ const byQuote=new Map<string,Fumble>();
+ const consider=(old:Trade,later:Trade)=>{
+  if(old.side!=="sell"||later.time<=old.time||later.price<=old.price)return;
+  const value=(later.price-old.price)*qty(old.assetAmount,old.assetDecimals),prev=byQuote.get(old.quote);
+  if(Number.isFinite(value)&&(!prev||value>prev.value))byQuote.set(old.quote,{asset:old.asset,quote:old.quote,value,time:old.time,laterTime:later.time});
+ };
+ for(const trades of tradesByPair.values()){
+  const monotone=trades.every((t,i)=>i===0||t.time>=trades[i-1].time);
+  if(!monotone){for(let i=0;i<trades.length;i++)if(trades[i].side==="sell")for(let j=i+1;j<trades.length;j++)consider(trades[i],trades[j]);continue;}
+  let best:Trade|undefined,i=trades.length-1;
+  while(i>=0){const time=trades[i].time;let j=i;while(j>=0&&trades[j].time===time)j--;
+   if(best)for(let k=i;k>j;k--)consider(trades[k],best);
+   for(let k=i;k>j;k--)if(!best||trades[k].price>=best.price)best=trades[k];
+   i=j;
+  }
+ }
+ s.worstFumbles=[...byQuote.values()];s.worstFumble=s.worstFumbles[0]??null;
  s.rows=[...basis.values()].map(r=>({...r,unknownQty:r.unknownQty+(unknown.get(r.asset)??0)}));s.replay=[...replay.values()];s.monthly=[...daily.values()];return s;
 }
 
@@ -455,4 +479,4 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  }
  update();return{transactions,progress};
 }
-export const quoteLabel=(mint:string)=>mint===SOL_MINT?"SOL":mint===USDC_MINT?"USDC":mint.slice(0,6)+"…"+mint.slice(-4);
+export const quoteLabel=(mint:string)=>mint===SOL_MINT?"SOL":mint===USDC_MINT?"USDC":mint===USDT_MINT?"USDT":mint.slice(0,6)+"…"+mint.slice(-4);

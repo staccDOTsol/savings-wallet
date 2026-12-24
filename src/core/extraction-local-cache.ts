@@ -3,7 +3,7 @@ import type { TxAnalysis } from "./history-analysis.ts";
 // version. Never persist credentials, session tokens, private keys or share data.
 const DATABASE="extraction-party-receipts-v1";
 const STORE="receipts";
-const REVISION="20261223-native-vixen-1";
+const REVISION="20261223-native-vixen-2";
 type Row={scope:string;signature:string;tx:TxAnalysis};
 export function receiptScope(wallets:Iterable<string>):string{return REVISION+":"+[...new Set(wallets)].sort().join(",");}
 function open():Promise<IDBDatabase>{
