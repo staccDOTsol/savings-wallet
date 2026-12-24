@@ -12,7 +12,19 @@ export async function handleExtractionPrices(request:Request):Promise<Response>{
  if(request.method!=="GET"||mints.length===0||mints.length>30||mints.some(m=>!isValidPubkey(m)))return new Response("Invalid mint batch",{status:400});
  const data:Record<string,Mark>={},now=Date.now();
  for(const m of mints){const x=cache.get(m);if(x&&now-Date.parse(x.asOf)<30000)data[m]=x;}
- const mark=(m:string,usd:number,source:string)=>{const x={usd,source,asOf:new Date().toISOString()};data[m]=x;cache.set(m,x);};
+ const mark=(m:string,usd:number,source:string,asOf=new Date().toISOString())=>{const x={usd,source,asOf};data[m]=x;cache.set(m,x);};
+ // The owned unified state endpoint publishes its actual Jupiter v3 price
+ // timestamp. Never turn a stale/unknown/fixture price into a current mark.
+ if(mints.some(m=>!data[m]))try{
+  const live=await getJson("https://jup.lping.fun/api/state") as {ok?:boolean;prices?:Record<string,unknown>;pricesAsOf?:number;stale?:boolean};
+  const asOf=Number(live.pricesAsOf);
+  if(live.ok===true&&live.stale===false&&Number.isFinite(asOf)&&asOf<=now+10000&&now-asOf<120000&&live.prices){
+   for(const m of mints)if(!data[m]){const v=price(live.prices[m]);if(v!==null)mark(m,v,"Owned LPing JUP · Jupiter v3",new Date(asOf).toISOString());}
+  }
+ }catch{}
+ // The owned JUP state currently publishes a finite mint set. Explicitly
+ // attributed public spot fallbacks preserve coverage without pretending
+ // the currently keyless Atlas compatibility surface produced live prices.
  await Promise.all(([ [SOL_MINT,"SOL"],[USDC_MINT,"USDC"] ] as const).filter(([m])=>mints.includes(m)&&!data[m]).map(async([m,t])=>{try{const p=await getJson("https://api.coinbase.com/v2/prices/"+t+"-USD/spot") as {data?:{amount?:string;base?:string;currency?:string}};const v=price(p.data?.amount);if(v!==null&&p.data?.base===t&&p.data.currency==="USD")mark(m,v,"Coinbase spot");}catch{}}));
  const missing=mints.filter(m=>!data[m]);
  if(missing.length)try{
@@ -24,5 +36,5 @@ export async function handleExtractionPrices(request:Request):Promise<Response>{
  }catch{}
  // Evict expired marks rather than allowing a growing user-defined mint cache.
  for(const [m,v] of cache)if(now-Date.parse(v.asOf)>120000)cache.delete(m);
- return fmt({prices:data,missing:mints.filter(m=>!data[m]),valuation:"current spot equivalents, not execution-time USD"});
+ return fmt({prices:data,missing:mints.filter(m=>!data[m]),valuation:"current USD spot equivalents; owned LPing JUP state first, explicitly attributed public price fallback"});
 }

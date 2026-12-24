@@ -14,7 +14,7 @@ function safeDownload(name:string,body:string,type:string){const a=document.crea
 export default function ExtractionParty({wallets:activeWallets,onBack}:{wallets:string[];onBack:()=>void}){
  const [walletInput,setWalletInput]=useState(getPublicWallets()||activeWallets.filter(Boolean).join(", "));
  const [rpc,setRpc]=useState("https://holosol.xyz/rpc"),[apiKey,setApiKey]=useState("");const [fallback,setFallback]=useState(false),[authKind,setAuthKind]=useState<"prepaid"|"fleet">("prepaid");
- const [limit,setLimit]=useState(()=>getPublicWallets()?100:0),[page,setPage]=useState(10000),[batch,setBatch]=useState(10000),[bps,setBps]=useState(45);
+ const [limit,setLimit]=useState(0),[page,setPage]=useState(10000),[batch,setBatch]=useState(10000),[bps,setBps]=useState(45);
  const [txs,setTxs]=useState<TxAnalysis[]>([]),[progress,setProgress]=useState(initial),[busy,setBusy]=useState(false),[started,setStarted]=useState(false);
  const [error,setError]=useState(""),[copy,setCopy]=useState(""),[shareWallets,setShareWallets]=useState<string[]>([]);
  const shared=(new URL(location.href)).searchParams;const publicShareParams=new URLSearchParams();for(const k of ["wallet","card","value","quote","loaded","found","from","to"]){const v=shared.get(k);if(v!==null)publicShareParams.set(k,v);}
@@ -23,18 +23,44 @@ export default function ExtractionParty({wallets:activeWallets,onBack}:{wallets:
  const ctl=useRef<AbortController|null>(null);const autoStarted=useRef(false);
  const stats=useMemo(()=>summarize(txs,bps),[txs,bps]);
  const feeByCurrency=useMemo(()=>{const m=new Map<string,{mint:string;decimals:number;amount:bigint}>();const add=(mint:string,decimals:number,amount:bigint)=>{const old=m.get(mint);m.set(mint,{mint,decimals,amount:(old?.amount??0n)+amount});};add(SOL_MINT,9,stats.totalNetwork+stats.tips);for(const f of stats.fees)add(f.mint,f.decimals,f.amount);return [...m.values()];},[stats]);
- const venueFees=useMemo(()=>{const m=new Map<string,{program:string;mint:string;decimals:number;amount:bigint}>();for(const f of stats.fees){const k=f.program+":"+f.mint+":"+f.category;const old=m.get(k);m.set(k,{program:(CATALOG[f.program]?.name??f.program)+" · "+f.category,mint:f.mint,decimals:f.decimals,amount:(old?.amount??0n)+f.amount});}return [...m.values()];},[stats]);
+ const venueFees=useMemo(()=>{
+  type FeeLine={mint:string;category:string;decimals:number;amount:bigint};
+  const venues=new Map<string,{name:string;lines:Map<string,FeeLine>}>();
+  for(const f of stats.fees){
+   const venue=venues.get(f.program)??{name:CATALOG[f.program]?.name??f.program,lines:new Map<string,FeeLine>()};
+   const key=f.mint+":"+f.category,old=venue.lines.get(key);
+   venue.lines.set(key,{mint:f.mint,category:f.category,decimals:f.decimals,amount:(old?.amount??0n)+f.amount});venues.set(f.program,venue);
+  }
+  return [...venues].map(([program,v])=>({program,name:v.name,lines:[...v.lines.values()]}));
+ },[stats]);
  const mintKey=[...new Set([SOL_MINT,USDC_MINT,...feeByCurrency.map(f=>f.mint),...stats.replay.map(r=>r.mint)])].sort().join(",");
  useEffect(()=>{const c=new AbortController();let active=true;
   async function refresh(){const all=mintKey.split(",");const batches=Array.from({length:Math.ceil(all.length/30)},(_,i)=>all.slice(i*30,i*30+30));const checks=await Promise.allSettled(batches.map(async b=>{const r=await fetch("/api/extraction-prices?mints="+encodeURIComponent(b.join(",")),{signal:c.signal,cache:"no-store"});if(!r.ok)throw Error("Price feed unavailable");return await r.json() as {prices:Record<string,Mark>};})); if(active)setMarks(Object.assign({},...checks.filter((x):x is PromiseFulfilledResult<{prices:Record<string,Mark>}>=>x.status==="fulfilled").map(x=>x.value.prices)));}
   void refresh();const interval=setInterval(()=>void refresh(),60_000);return()=>{active=false;clearInterval(interval);c.abort();};},[mintKey]);
- const mark=(mint:string)=>{const x=marks[mint];return x&&Number.isFinite(x.usd)&&x.usd>0&&Date.now()-Date.parse(x.asOf)<180000?x.usd:null;};
+ const spotMark=(mint:string)=>{const x=marks[mint];return x&&Number.isFinite(x.usd)&&x.usd>0&&Date.now()-Date.parse(x.asOf)<180000?x:null;};
+ const observed=useMemo(()=>{
+  const m=new Map<string,{price:number;quote:string;time:number}>();
+  for(const t of txs){const r=t.trade;if(r&&Number.isFinite(r.price)&&r.price>0&&(!m.has(r.asset)||m.get(r.asset)!.time<=r.time))m.set(r.asset,{price:r.price,quote:r.quote,time:r.time});}
+  return m;
+ },[txs]);
+ const resolvedMark=(mint:string):Mark|null=>{
+  const spot=spotMark(mint);if(spot)return spot;
+  const r=observed.get(mint),q=r&&spotMark(r.quote);
+  return r&&q?{usd:r.price*q.usd,source:"Last observed wallet execution × current "+quoteLabel(r.quote)+" USD (not spot)",asOf:new Date(r.time*1000).toISOString()}:null;
+ };
+ const mark=(mint:string)=>resolvedMark(mint)?.usd??null;
  const convert=(amount:number,mint:string)=>amount===0?0:mark(mint)===null?null:amount*mark(mint)!;
  const convertAtoms=(amount:bigint,decimals:number,mint:string)=>convert(Number(amount)/10**decimals,mint);
  const nativeUsd=(amount:bigint,d:number,mint:string)=>dollars(convertAtoms(amount,d,mint))+" ("+units(amount,d)+" "+quoteLabel(mint)+")";
+ const venueTotals=venueFees.map(v=>{
+  const values=v.lines.map(f=>convertAtoms(f.amount,f.decimals,f.mint));
+  const unpriced=new Set(v.lines.filter((f,i)=>f.amount!==0n&&values[i]===null).map(f=>f.mint)).size;
+  return {...v,usd:values.some(n=>n!==null)?values.reduce<number>((a,n)=>a+(n??0),0):null,unpriced};
+ }).sort((a,b)=>(b.usd??-1)-(a.usd??-1));
  const usdParts=feeByCurrency.map(f=>convertAtoms(f.amount,f.decimals,f.mint));
  const usdSum=usdParts.some(x=>x!==null)?usdParts.reduce<number>((n,v)=>n+(v??0),0):null;
  const unavailableFees=feeByCurrency.filter((f,i)=>f.amount!==0n&&usdParts[i]===null);
+ const historicalFeeMarks=feeByCurrency.filter(f=>f.amount!==0n&&!spotMark(f.mint)&&resolvedMark(f.mint));
  const savedParts=stats.replay.map(r=>convertAtoms(r.saved,r.decimals,r.mint));
  const savedUsd=savedParts.some(x=>x!==null)?savedParts.reduce<number>((n,v)=>n+(v??0),0):null;
  const pricedRealizations=stats.realizations.map(r=>({...r,usd:convert(r.pnl,r.quote)})).filter(r=>r.usd!==null);
@@ -46,7 +72,7 @@ export default function ExtractionParty({wallets:activeWallets,onBack}:{wallets:
  const impacts=txs.flatMap(t=>t.spotImpactBps),shortfalls=txs.flatMap(t=>t.spotShortfallBps);const mean=(a:number[])=>a.length?a.reduce((x,y)=>x+y,0)/a.length:0;
  const cards:Metric[]=[];
  const addCard=(key:string,label:string,value:number|null,caption:string)=>{if(value!==null&&Number.isFinite(value))cards.push({key,label,value:String(Number(value.toPrecision(12))),quote:"USD",caption});};
- addCard("fees","FEE EXTRACTION",usdSum,unavailableFees.length?"Priced floor only; unpriced fees excluded":"All decoded fee currencies · current USD spot equivalent");
+ addCard("fees","FEE EXTRACTION",usdSum,unavailableFees.length?"Priced floor only; unpriced fees excluded":"All decoded fee currencies · USD equivalents; execution proxies disclosed");
  if(pricedRealizations.length){const best=pricedRealizations.reduce((x,y)=>x.usd!>y.usd!?x:y);addCard("best-trade","THE BIG W",best.usd,"Best covered trade · "+date(best.time));}
  const months=new Map<string,number>();for(const m of stats.monthly){const usd=convert(m.pnl,m.quote);if(usd!==null)months.set(m.month,(months.get(m.month)??0)+usd);}
  if(months.size){const sorted=[...months.entries()].sort((a,b)=>b[1]-a[1]);addCard("best-month","GOD CANDLE MONTH",sorted[0][1],sorted[0][0]+" · covered realized trades");const worst=sorted[sorted.length-1];addCard("worst-month","THE REKT MONTH",worst[1],worst[0]+" · covered realized trades");}
@@ -70,7 +96,7 @@ export default function ExtractionParty({wallets:activeWallets,onBack}:{wallets:
    <h1>EXTRACTION<br/><em>PARTY!</em></h1><p>Who ate your bags? Audit the tolls, the trades, and the savings you could have made.</p>
    <div className="ep-hero-pill">REAL RECEIPTS · ZERO SIGNATURES · NO FAIRY-TALE RETURNS</div>
   </header>
-  {getPublicWallets() && <div className="ep-coverage">Public address link starts a 100-transaction quick scan using the owned Holosol cache. Choose 0 for all history; pages continue until the RPC confirms the end.</div>}
+  {getPublicWallets() && <div className="ep-coverage">Public address preview loads 100 receipts. Select SHOW ME THE DAMAGE for the full history (default), continuing through every cursor until the RPC confirms the end.</div>}
   {shared.has("card") && <div className="ep-coverage">SHARED PUBLIC SNAPSHOT · values supplied by the calculated share link, not independently verified. Rerun the scan to verify the original wallet history. <a href={"/og/extraction.png?"+publicShareParams.toString()} target="_blank" rel="noreferrer">View share image ↗</a></div>}
   <form className="ep-panel ep-inputs" onSubmit={e=>{e.preventDefault();void start();}}>
    <label>Wallet address(es) <span>EOA + Swig smart account; comma-separated</span><textarea aria-label="Public wallet addresses" value={walletInput} onChange={e=>setWalletInput(e.target.value)} disabled={busy} rows={2} placeholder="Solana public address"/></label>
@@ -90,11 +116,11 @@ export default function ExtractionParty({wallets:activeWallets,onBack}:{wallets:
    <div className="ep-action"><button type="submit" className="ep-go" disabled={busy}>{busy?"Digging receipts…":"SHOW ME THE DAMAGE ↗"}</button>{busy&&<button type="button" className="ep-small" onClick={()=>ctl.current?.abort()}>Stop</button>}</div>
    {error&&<p role="alert" className="ep-warn">{error}</p>}
   </form>
-  {started&&<div className="ep-coverage" aria-live="polite"><div><span>{progress.loaded.toLocaleString()}</span> / {progress.discovered.toLocaleString()} fetched</div><div>Source: {progress.source} · {progress.accounts} accounts · {progress.pages} pages · {progress.missing} {busy?"pending":"missing"} · {priced} priced</div><progress max={Math.max(progress.discovered,1)} value={progress.loaded}/><div>{busy?"Live partial receipts; P&L finalizes after chain ordering.":progress.done?"Reachable history exhausted":"PARTIAL · "+(progress.reason??"Incomplete coverage")} {oldest&&" · "+oldest+" → "+latest}</div><p>Known current/historical token accounts are followed; orphaned closed accounts may remain undiscoverable.</p></div>}
+  {started&&<div className="ep-coverage" aria-live="polite"><div><span>{progress.loaded.toLocaleString()}</span> / {progress.discovered.toLocaleString()} discovered so far</div><div>Source: {progress.source} · {progress.accounts} accounts · {progress.pages} pages · {progress.missing} {busy?"pending":"missing"} · {priced} priced</div><progress max={Math.max(progress.discovered,1)} value={progress.loaded}/><div>{busy?"Still discovering older pages and accounts; the discovered count is not the total. P&L finalizes after chain ordering.":progress.done?"Reachable history exhausted":"PARTIAL · "+(progress.reason??"Incomplete coverage")} {oldest&&" · "+oldest+" → "+latest}</div><p>Known current/historical token accounts are followed; orphaned closed accounts may remain undiscoverable.</p></div>}
   {started&&progress.loaded>0&&<>
-  <article className="ep-panel"><div className="ep-kicker">01 // WHO ATE THE MONEY?</div><h2>The extraction invoice</h2><div className="ep-insum"><div className="ep-tiny">INSUM · EVIDENCED USD FLOOR</div><strong>{dollars(usdSum)}</strong><div className="ep-native">{feeByCurrency.map(f=><div key={f.mint}>{nativeUsd(f.amount,f.decimals,f.mint)}</div>)}</div><div className="ep-usd-note">{unavailableFees.length?unavailableFees.length+" unpriced fee currencies excluded. ":""}Current USD spot equivalent, not historical execution USD. {Object.entries(marks).filter(([m])=>feeByCurrency.some(f=>f.mint===m)).map(([m,v])=>quoteLabel(m)+" "+dollars(v.usd)+" · "+v.source+" · "+v.asOf.slice(11,19)+" UTC").join(" | ")}</div></div>
+  <article className="ep-panel"><div className="ep-kicker">01 // WHO ATE THE MONEY?</div><h2>The extraction invoice</h2><div className="ep-insum"><div className="ep-tiny">INSUM · EVIDENCED USD FLOOR</div><strong>{dollars(usdSum)}</strong><div className="ep-native">{feeByCurrency.map(f=><div key={f.mint}>{nativeUsd(f.amount,f.decimals,f.mint)}</div>)}</div><div className="ep-usd-note">{unavailableFees.length?unavailableFees.length+" unpriced fee currencies excluded. ":""}USD equivalents: current owned spot marks; {historicalFeeMarks.length} currency marks use last observed execution (not current spot). {feeByCurrency.map(f=>[f.mint,resolvedMark(f.mint)] as const).filter(([,v])=>v!==null).map(([m,v])=>quoteLabel(m)+" "+dollars(v!.usd)+" · "+v!.source+" · "+v!.asOf.slice(0,16)+"Z").join(" | ")}</div></div>
    <div className="ep-grid ep-two"><div className="ep-metric"><span>Base network fee</span><b>{n(stats.base)}</b><small>5,000/signature rule where reconcilable; not all validator revenue.</small></div><div className="ep-metric"><span>Priority fees</span><b>{n(stats.priority)}</b><small>Extra fee above reconcilable base.</small></div><div className="ep-metric"><span>Unsplit network fee</span><b>{n(stats.unsplit)}</b><small>Charged, not classified as base/priority.</small></div><div className="ep-metric"><span>Observable Jito tips</span><b>{n(stats.tips)}</b><small>Successful explicit transfers to documented tip accounts. Not proven attack losses.</small></div></div>
-   <h3>AMM / launchpad / aggregator</h3>{venueFees.length?<div className="ep-ledger">{venueFees.map((f,i)=><div key={i}><span>{f.program}</span><b>{nativeUsd(f.amount,f.decimals,f.mint)}</b></div>)}</div>:<p>No decodable attributed program-fee events in fetched history; unknown extraction ≠ zero.</p>}<p>{stats.unknownFeeTx} covered trade transactions have missing/unsupported fee attribution. Vixen instruction identification is wider than exact fee event support.</p>
+   <h3>AMM / launchpad / aggregator</h3>{venueTotals.length?<div className="ep-venue-ledger">{venueTotals.map(v=><details key={v.program} className="ep-venue"><summary><span>{v.name}</span><b>{dollars(v.usd)}{v.unpriced>0&&v.usd!==null&&<small> + unpriced</small>}</b></summary>{v.unpriced>0&&<p>{v.unpriced} unpriced fee {v.unpriced===1?"currency":"currencies"}; not counted as zero.</p>}<div className="ep-ledger">{v.lines.map(f=><div key={f.mint+":"+f.category}><span>{f.category} · {quoteLabel(f.mint)}</span><b>{nativeUsd(f.amount,f.decimals,f.mint)}</b></div>)}</div></details>)}</div>:<p>No decodable attributed program-fee events in fetched history; unknown extraction ≠ zero.</p>}<p>{stats.unknownFeeTx} covered trade transactions have missing/unsupported fee attribution. Vixen instruction identification is wider than exact fee event support.</p>
    <div className="ep-grid ep-two"><div className="ep-metric"><span>MEV victim loss</span><b>UNRESOLVED</b><small>Wallet history cannot establish sandwich counterfactual; direct tips above only.</small></div><div className="ep-metric"><span>Execution slippage / price impact</span><b>{impacts.length?number(mean(impacts)/100)+"% spot move":"UNPRICED"}</b><small>{impacts.length?impacts.length+" decoded Whirlpool fills; mean adverse before/after pool spot movement. ":"No decoded before/after pool state. "}{shortfalls.length?"Mean spot-to-fill shortfall "+number(mean(shortfalls)/100)+"% (includes fees/impact). ":""}Executable quote slippage remains unknown; minOut is a bound. Neither reference measure is added to insum.</small></div></div>
   </article>
   <article className="ep-panel"><div className="ep-kicker">02 // THE BAG LEDGER</div><h2>Moving-average P&amp;L</h2><div className="ep-grid ep-two"><div className="ep-metric"><span>Priced trades</span><b>{priced}</b><small>{stats.ambiguousTx} recognized swaps unresolved.</small></div><div className="ep-metric"><span>Realized exits</span><b>{stats.realizations.length}</b><small>Known cost basis only; USD-equivalent aggregate below.</small></div></div>
