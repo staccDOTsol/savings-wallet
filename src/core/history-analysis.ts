@@ -33,7 +33,7 @@ export type HistoryTx = {slot:number;blockTime:number|null;version?:number|strin
 export type FeeLine = {mint:string;decimals:number;amount:bigint;category:"amm"|"launchpad"|"aggregator"|"token-transfer";program:string;event:string;signature:string};
 export type Delta = {mint:string;decimals:number;amount:bigint};
 export type Trade = {asset:string;assetDecimals:number;quote:string;quoteDecimals:number;assetAmount:bigint;quoteAmount:bigint;side:"buy"|"sell";price:number;source:"wallet-token-balances"|"pump-event"|"jupiter-route-events";time:number;slot:number;signature:string};
-export type TxAnalysis = {signature:string;slot:number;time:number|null;failed:boolean;networkFee:bigint;baseFee:bigint;priorityFee:bigint;unsplitFee:bigint;tip:bigint;fees:FeeLine[];programs:string[];instructions: string[];trade:Trade|null;deltas:Delta[];unknownFee:boolean;ambiguous:boolean;alreadySaved:boolean;replayLegs:Delta[];ownedAccounts:string[];spotImpactBps:number[];spotShortfallBps:number[];};
+export type TxAnalysis = {signature:string;slot:number;time:number|null;failed:boolean;networkFee:bigint;baseFee:bigint;priorityFee:bigint;unsplitFee:bigint;tip:bigint;fees:FeeLine[];programs:string[];instructions: string[];trade:Trade|null;deltas:Delta[];unknownFee:boolean;ambiguous:boolean;alreadySaved:boolean;replayLegs:Delta[];ownedAccounts:string[];openingBalances:Delta[];spotImpactBps:number[];spotShortfallBps:number[];};
 
 const bigint = (value:unknown):bigint|null => {try {if(typeof value==="bigint")return value; if(typeof value==="string" && /^-?\d+$/.test(value))return BigInt(value); if(typeof value==="number" && Number.isSafeInteger(value))return BigInt(value); }catch{}return null};
 const key = (v:Key):string => typeof v==="string"?v:v.pubkey;
@@ -74,7 +74,7 @@ function signedWallet(tx:HistoryTx,wallets:Set<string>){return tx.transaction.me
 export function analyzeTx(tx:HistoryTx,wallets:Set<string>,extraDecimals:ReadonlyMap<string,number>=new Map()):TxAnalysis {
  const meta=tx.meta, signature=tx.transaction.signatures[0],keys=tx.transaction.message.accountKeys.map(key), ix=instructionList(tx);
  const failed=!meta||meta.err!==null, signed=signedWallet(tx,wallets);
- const out:TxAnalysis={signature,slot:tx.slot,time:tx.blockTime,failed,...feeParts(tx,wallets.has(keys[0])),tip:0n,fees:[],programs:[],instructions:[],trade:null,deltas:[],unknownFee:false,ambiguous:false,alreadySaved:ix.some(i=>i.programId===LP_ZAP_PROGRAM_ID),replayLegs:[],ownedAccounts:[],spotImpactBps:[],spotShortfallBps:[]};
+ const out:TxAnalysis={signature,slot:tx.slot,time:tx.blockTime,failed,...feeParts(tx,wallets.has(keys[0])),tip:0n,fees:[],programs:[],instructions:[],trade:null,deltas:[],unknownFee:false,ambiguous:false,alreadySaved:ix.some(i=>i.programId===LP_ZAP_PROGRAM_ID),replayLegs:[],ownedAccounts:[],openingBalances:[],spotImpactBps:[],spotShortfallBps:[]};
  const covered=ix.map(i=>({i,decoded:decodeInstruction(i)})).filter(x=>CATALOG[x.i.programId]||BUILT_INS[x.i.programId as keyof typeof BUILT_INS]);
  out.programs=[...new Set(covered.map(x=>x.i.programId))];
  out.instructions=covered.flatMap(x=>x.decoded?[CATALOG[x.i.programId].name+" · "+x.decoded.name]:[]);
@@ -86,6 +86,9 @@ export function analyzeTx(tx:HistoryTx,wallets:Set<string>,extraDecimals:Readonl
  for(const b of balances){if(b.owner)ownerByIndex.set(b.accountIndex,b.owner);if(keys[b.accountIndex])tokenAccounts.set(keys[b.accountIndex],{mint:b.mint,decimals:b.uiTokenAmount.decimals,owner:b.owner});}
  const mintDec=new Map<string,number>([...extraDecimals,[SOL_MINT,9],[USDC_MINT,6]]);
  for(const b of balances){mintDec.set(b.mint,b.uiTokenAmount.decimals);}
+ const opening=new Map<string,Delta>();
+ for(const b of meta.preTokenBalances??[])if(wallets.has(b.owner??ownerByIndex.get(b.accountIndex)??"")){const amount=bigint(b.uiTokenAmount.amount);if(amount!==null){const old=opening.get(b.mint);opening.set(b.mint,{mint:b.mint,decimals:b.uiTokenAmount.decimals,amount:(old?.amount??0n)+amount});}}
+ out.openingBalances=[...opening.values()];
  const owned=new Map<string,Delta>();
  for(const [list,sign] of [[meta.preTokenBalances??[],-1n],[meta.postTokenBalances??[],1n]] as const)for(const b of list){if(!wallets.has(b.owner??ownerByIndex.get(b.accountIndex)??""))continue;const amount=bigint(b.uiTokenAmount.amount);if(amount===null)continue;const old=owned.get(b.mint);owned.set(b.mint,{mint:b.mint,decimals:b.uiTokenAmount.decimals,amount:(old?.amount??0n)+sign*amount});}
  out.deltas=[...owned.values()].filter(d=>d.amount!==0n);
@@ -208,9 +211,17 @@ export function summarize(txs:TxAnalysis[],bps=45):HistorySummary{
  for(const t of ordered){
   s.totalNetwork+=t.networkFee;s.base+=t.baseFee;s.priority+=t.priorityFee;s.unsplit+=t.unsplitFee;s.tips+=t.tip;s.fees.push(...t.fees);s.unknownFeeTx+=Number(t.unknownFee);s.ambiguousTx+=Number(t.ambiguous);
   if(t.failed)continue;
+  // A first observed nonzero pre-balance (or subsequently observed unaccounted
+  // inventory) is not a purchase in this scan. Its basis is unknown.
+  for(const d of t.openingBalances){if(QUOTES.has(d.mint))continue;const observed=qty(d.amount,d.decimals),known=[...basis.values()].filter(r=>r.asset===d.mint).reduce((n,r)=>n+r.qty,0),u=unknown.get(d.mint)??0;
+   if(observed>known+u+Math.max(1e-12,observed*1e-12))unknown.set(d.mint,observed-known);
+  }
   for(const d of t.deltas){if(t.trade&&(d.mint===t.trade.asset||d.mint===t.trade.quote))continue;if(QUOTES.has(d.mint))continue;const delta=qty(d.amount,d.decimals);
    // A transferred asset destroys provenance of the outgoing cost basis unless we know its origin.
-   if(delta<0){let remaining=-delta;const u=unknown.get(d.mint)??0;unknown.set(d.mint,Math.max(0,u-remaining));remaining=Math.max(0,remaining-u);for(const r of basis.values())if(r.asset===d.mint&&remaining>0){const n=Math.min(r.qty,remaining);r.cost*=r.qty>0?(r.qty-n)/r.qty:0;r.qty-=n;remaining-=n;}}
+   if(delta<0){let remaining=-delta;const u=unknown.get(d.mint)??0,rows=[...basis.values()].filter(r=>r.asset===d.mint&&r.qty>0);
+    if(u>0||rows.length>1){const total=u+rows.reduce((n,r)=>n+r.qty,0);for(const r of rows){r.qty=0;r.cost=0;}unknown.set(d.mint,Math.max(0,total-remaining));}
+    else for(const r of rows){const n=Math.min(r.qty,remaining);r.cost*=r.qty>0?(r.qty-n)/r.qty:0;r.qty-=n;remaining-=n;}}
+
    else unknown.set(d.mint,(unknown.get(d.mint)??0)+delta);
   }
   if(!t.alreadySaved){for(const leg of t.replayLegs){const lock=abs(leg.amount)*BigInt(bps)/10000n;if(lock>0n){const rake=lock/10n;const p=replay.get(leg.mint)??{mint:leg.mint,decimals:leg.decimals,saved:0n,rake:0n,trades:0};p.saved+=lock-rake;p.rake+=rake;p.trades++;replay.set(leg.mint,p);}}}
@@ -229,8 +240,9 @@ export function summarize(txs:TxAnalysis[],bps=45):HistorySummary{
     const month=new Date(tr.time*1000).toISOString().slice(0,7),mk=month+":"+tr.quote;const m=daily.get(mk)??{month,quote:tr.quote,pnl:0,trades:0};m.pnl+=pnl;m.trades++;daily.set(mk,m);
    } else {
     // Unknown lot assignment: remove affected known basis conservatively and do not recognize P&L.
+    const previousTotal=u+[...basis.values()].filter(x=>x.asset===tr.asset).reduce((n,x)=>n+x.qty,0);
     for(const x of basis.values())if(x.asset===tr.asset){x.qty=0;x.cost=0;}
-    unknown.set(tr.asset,Math.max(0,u-amount));r.unknownQty+=amount;
+    unknown.set(tr.asset,Math.max(0,previousTotal-amount));r.unknownQty+=amount;
    }
    sells.push(tr);
   }
@@ -247,13 +259,13 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  const publicRpc=opts.provider==="public";
  const rpc=publicRpc?"https://api.mainnet-beta.solana.com":validateHolosolEndpoint(opts.rpc);if(opts.wallets.some(w=>!isValidPubkey(w)))throw Error("Invalid Solana public address.");
  const wallets=new Set(opts.wallets);let id=1;
- const req=async(body:unknown):Promise<unknown>=>{const r=await fetch(rpc,{method:"POST",headers:{"content-type":"application/json",...(!publicRpc&&opts.apiKey?(opts.authKind==="fleet"?{"x-holosol-fleet-token":opts.apiKey}:opts.apiKey.startsWith("hs_")?{authorization:"Bearer "+opts.apiKey}:{"x-holosol-session":opts.apiKey}):{})},body:JSON.stringify(body),signal:opts.signal,referrerPolicy:"no-referrer",cache:"no-store"});
+ const req=async(body:unknown):Promise<unknown>=>{const r=await fetch(rpc,{method:"POST",headers:{"content-type":"application/json",...(!publicRpc&&opts.apiKey?(opts.authKind==="fleet"?{"x-holosol-fleet-token":opts.apiKey}:opts.apiKey.startsWith("hs_")?{authorization:"Bearer "+opts.apiKey}:{"x-holosol-session":opts.apiKey}):{})},body:JSON.stringify(body),signal:opts.signal,referrerPolicy:"no-referrer",cache:"no-store",redirect:"error"});
  if(r.status===402)throw Error("Holosol credits required. Use an existing funded URL/key; no purchase was made.");if(!r.ok)throw Error("Holosol HTTP "+r.status);const v=await r.json();if(v?.error?.code===-32042)throw Error("Holosol credits required. No payment was initiated.");return v;};
  const call=async<T>(method:string,params:unknown[]):Promise<T>=>{const v=await req({jsonrpc:"2.0",id:id++,method,params}) as RpcResp<T>;if(v.error)throw Error("Holosol "+method+": "+"RPC code "+v.error.code);if(v.result===undefined)throw Error("Missing "+method+" result");return v.result;};
  const sigs=new Map<string,Sig>(), transactions:TxAnalysis[]=[];const progress:ScanProgress={source:publicRpc?"Solana public RPC (fallback)":"Holosol RPC",discovered:0,loaded:0,missing:0,pages:0,accounts:0,orderUnknown:0,done:false};
  const update=()=>opts.onProgress({...progress});
  const max=opts.maxTransactions;const pageSize=publicRpc?Math.min(opts.pageSize,1000):opts.pageSize,batchSize=publicRpc?Math.min(opts.batchSize,5):opts.batchSize;let historyEnded=true, accountDiscoveryFailed=false;
- const scanAccounts=new Set(wallets), scanned=new Set<string>(), loaded=new Set<string>();
+ const scanAccounts=new Set(wallets), scanned=new Set<string>(), touched=new Set<string>(), cursors=new Map<string,string>(), loaded=new Set<string>();
  const chainOrder=new Map<number,Map<string,number>>();const mintDecimals=new Map<string,number>(),triedMints=new Set<string>();
  const order=()=>transactions.sort((a,b)=>a.slot-b.slot||((chainOrder.get(a.slot)?.get(a.signature)??0)-(chainOrder.get(b.slot)?.get(b.signature)??0)));
  try {
@@ -264,13 +276,18 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
   catch(e){if(String(e).includes("credits"))throw e;accountDiscoveryFailed=true;}
  }
  while([...scanAccounts].some(a=>!scanned.has(a))&&!opts.signal.aborted){
-  for(const w of scanAccounts){if(scanned.has(w))continue;let before:string|undefined;while(!opts.signal.aborted){
-   if(max>0&&sigs.size>=max){historyEnded=false;break;}
-   const page=await call<Sig[]>("getSignaturesForAddress",[w,{limit:max>0?Math.min(pageSize,max-sigs.size):pageSize,commitment:"finalized",...(before?{before}:{})}]);
-   progress.pages++;for(const r of page)if(typeof r.signature==="string")sigs.set(r.signature,r);progress.discovered=sigs.size;update();
-   if(page.length===0)break;
-   const last=page.at(-1)?.signature;if(!last||before===last)throw Error("RPC pagination did not advance.");before=last;
-  }scanned.add(w);progress.accounts=scanned.size;if(!historyEnded)break;}
+  // One signature page per iteration: analyze and publish newly discovered
+  // transactions before advancing to older pages or other token accounts.
+  const w=[...scanAccounts].find(a=>!scanned.has(a))!;
+  if(max>0&&sigs.size>=max){historyEnded=false;break;}
+  const before=cursors.get(w);
+  const page=await call<Sig[]>("getSignaturesForAddress",[w,{limit:max>0?Math.min(pageSize,max-sigs.size):pageSize,commitment:"finalized",...(before?{before}:{})}]);
+  touched.add(w);progress.accounts=touched.size;progress.pages++;
+  for(const r of page)if(typeof r.signature==="string")sigs.set(r.signature,r);
+  progress.discovered=sigs.size;update();
+  if(page.length===0)scanned.add(w);
+  else {const last=page.at(-1)?.signature;if(!last||before===last)throw Error("RPC pagination did not advance.");cursors.set(w,last);}
+  if(max>0&&sigs.size>=max)historyEnded=false;
   // Latest results first so partial coverage is immediately useful.
   const entries=[...sigs.values()].filter(s=>!loaded.has(s.signature)).sort((a,b)=>b.slot-a.slot);
   for(let start=0;start<entries.length;start+=batchSize){if(opts.signal.aborted)break;const chunk=entries.slice(start,start+batchSize);
@@ -309,7 +326,7 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  progress.done=!opts.signal.aborted&&historyEnded&&!accountDiscoveryFailed&&progress.missing===0&&progress.loaded===progress.discovered&&progress.orderUnknown===0;
  progress.reason=opts.signal.aborted?"Stopped":!historyEnded?"User-selected transaction budget reached":accountDiscoveryFailed?"Some token-account discovery unavailable":progress.missing?"Some transactions unavailable":progress.orderUnknown?"Some same-slot trades have unavailable ordering":undefined;
  }catch(e){progress.reason=opts.signal.aborted?"Stopped":e instanceof Error?e.message:"RPC failed";}
- if(!publicRpc&&opts.allowPublicFallback&&!opts.apiKey&&new URL(rpc).pathname==="/rpc"&&!opts.signal.aborted&&progress.loaded===0&&progress.reason?.includes("credits required")){
+ if(!publicRpc&&opts.allowPublicFallback&&!opts.apiKey&&new URL(rpc).pathname==="/rpc"&&!opts.signal.aborted&&progress.loaded===0&&(/credits required|Failed to fetch|Holosol HTTP (402|403)|NetworkError|fetch failed/i.test(progress.reason??""))){
   return scanHistory({...opts,provider:"public",allowPublicFallback:false});
  }
  update();return{transactions,progress};
