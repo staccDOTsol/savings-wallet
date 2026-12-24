@@ -1,28 +1,28 @@
 {
-  "version": "1.0.28",
+  "version": "1.0.29",
   "signed": false,
-  "releaseUrl": "https://github.com/staccDOTsol/savings-wallet/releases/tag/v1.0.28",
-  "sourceCommit": "ea66c3083affb0f7818a77528e3bc80407557b42",
+  "releaseUrl": "https://github.com/staccDOTsol/savings-wallet/releases/tag/v1.0.29",
+  "sourceCommit": "c21cd2e0714e0caa36f7ff1a255426b6caf794ac",
   "chrome": {
     "label": "Chrome / Brave",
     "status": "unverified",
     "url": null,
-    "zipUrl": "/releases/1.0.28/swig-lping-wallet-chrome-brave-mv3.zip",
-    "sizeLabel": "507 KiB",
-    "sha256": "e2467a80359874aca48f494c4f1f3cd1d57528d4442cc2cb4a4fa207496bf2df"
+    "zipUrl": "/releases/1.0.29/swig-lping-wallet-chrome-brave-mv3.zip",
+    "sizeLabel": "508 KiB",
+    "sha256": "2508338cb4f66e69147f99b579f54c3dc927336cbbf906915f134c611116ea87"
   },
   "firefox": {
     "label": "Firefox",
     "status": "unavailable",
     "url": null,
-    "zipUrl": "/releases/1.0.28/swig-lping-wallet-firefox-mv3.zip",
-    "sizeLabel": "507 KiB",
-    "sha256": "4a07256dd68c319862b8f227dc38894b759db3a004abd4f27959e067ef5435bc"
+    "zipUrl": "/releases/1.0.29/swig-lping-wallet-firefox-mv3.zip",
+    "sizeLabel": "508 KiB",
+    "sha256": "a39ebd3fbc73b93153a4bd2167b37c614ce699026cc2d7bf9ab603571a3755ee"
   },
-  "sourceZipUrl": "/releases/1.0.28/swig-lping-wallet-source.zip",
-  "sourceSizeLabel": "321 KiB",
-  "sourceSha256": "453d2e59ac5022e8672e801166787128444086d96b392074ff0a434d2b49be54",
-  "checksumsUrl": "/releases/1.0.28/SHA256SUMS",
-  "checksumsSha256": "2ce1bead3a1a446b63b4b3db083cb2bd04cbe1c824f5f5a78feea33b28fc3d10",
-  "updatedAt": "2026-12-24T00:28:39Z"
+  "sourceZipUrl": "/releases/1.0.29/swig-lping-wallet-source.zip",
+  "sourceSizeLabel": "324 KiB",
+  "sourceSha256": "f132693acc9e58d7f7be4c394d1f6e4329dc230610c7a33e9f944f5a846ee676",
+  "checksumsUrl": "/releases/1.0.29/SHA256SUMS",
+  "checksumsSha256": "900ef9e388137c75a5a62d551e271df16e2ec191e1885dd445e76c4edf6db004",
+  "updatedAt": "2026-12-24T00:43:39Z"
 }
