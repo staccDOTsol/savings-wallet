@@ -9,8 +9,10 @@ const obj=(x:unknown):x is Record<string,any>=>!!x&&typeof x==='object'&&!Array.
 const error=(id:number,code:number,message:string):Reply=>({jsonrpc:'2.0',id,error:{code,message}});
 const json=(body:unknown,status:number,extra:Record<string,string>={})=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer',...extra}});
 const streamHeaders={'content-type':'application/x-ndjson; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','x-extraction-provider':'holosol-owner-stream'};
-const activePeers=new Map<string,number>();let active=0;
-function admit(peer:string):(()=>void)|null{const n=activePeers.get(peer)??0;if(n>=8||active>=16)return null;activePeers.set(peer,n+1);active++;let released=false;return()=>{if(released)return;released=true;active--;const k=(activePeers.get(peer)??1)-1;if(k<=0)activePeers.delete(peer);else activePeers.set(peer,k);};}
+const activePeers=new Map<string,number>();let activeBytes=0;
+// Budget concurrent parsed input by actual bytes, not number of requests.
+// 128 MiB Worker isolate; keep decoded receipt, cache and stream buffers room.
+function admit(peer:string,bytes:number):(()=>void)|null{const work=Math.max(1024,bytes*4),n=activePeers.get(peer)??0;if(n+work>32*1024*1024||activeBytes+work>64*1024*1024)return null;activePeers.set(peer,n+work);activeBytes+=work;let released=false;return()=>{if(released)return;released=true;activeBytes-=work;const k=(activePeers.get(peer)??work)-work;if(k<=0)activePeers.delete(peer);else activePeers.set(peer,k);};}
 function resultMatches(c:Call,v:unknown):boolean{return obj(v)&&obj(v.meta)&&obj(v.transaction)&&Array.isArray(v.transaction.signatures)&&v.transaction.signatures[0]===c.params[0]&&Number.isSafeInteger(v.slot)&&v.slot>=0;}
 function sizeError(v:unknown):boolean {return obj(v)&&obj(v.error)&&v.error.code===-32602&&typeof v.error.message==='string'&&/batch.{0,90}(?:max(?:imum)?|limit|exceed|too (?:large|many))|(?:max(?:imum)?|limit|exceed).{0,90}batch/i.test(v.error.message);}
 function safeError(v:unknown):{code:number;message:string}{const code=obj(v)&&Number.isSafeInteger(v.code)?v.code:-32005;return{code,message:code===-32019?'Holosol archive unavailable; coverage unknown':code===-32042?'Holosol credits required; no payment attempted':`Holosol RPC ${code}`};}
@@ -39,7 +41,7 @@ export async function* streamJsonObjects(body:ReadableStream<Uint8Array>,signal:
 }
 async function* upstreamRows(calls:Call[],key:string,signal:AbortSignal):AsyncGenerator<unknown> {
  if(signal.aborted)throw new Error('Cancelled');
- const response=await fetch(EDGE,{method:'POST',headers:{'content-type':'application/json','accept':'application/json','x-api-key':key,'user-agent':'Savings-Wallet/Extraction-Party'},body:JSON.stringify(calls),signal,redirect:'error'});
+ const response=await fetch(EDGE,{method:'POST',headers:{'content-type':'application/json','accept':'application/json','x-api-key':key,'user-agent':'Savings-Wallet/Extraction-Party'},body:JSON.stringify(calls),signal,redirect:'manual'});
  const split=async function*(){if(calls.length<2)throw new Error('Upstream rejected a single receipt size');const mid=Math.ceil(calls.length/2);yield* upstreamRows(calls.slice(0,mid),key,signal);yield* upstreamRows(calls.slice(mid),key,signal);};
  if(response.status===413){await response.body?.cancel();yield* split();return;}
  if(!response.ok){let explicitSize=false;if(response.status===400)try{explicitSize=sizeError(JSON.parse(await readBounded(response.body,64*1024)));}catch{}else await response.body?.cancel();if(explicitSize){yield* split();return;}throw new Error(response.status===401||response.status===403?'Holosol owner credential rejected':response.status===402?'Holosol credits required; no payment made':response.status===429?'Holosol upstream is rate limited':`Holosol upstream HTTP ${response.status}`);}
@@ -60,7 +62,7 @@ export async function handleHolosolExtractionStream(request:Request,key?:string,
  const callerRow=(row:Reply):Reply=>({...row,id:callerIds[row.id-1]});
  const cache=(globalThis.caches as unknown as {default?:Cache}|undefined)?.default;const cacheKey=cache?await batchCacheKey(origin,calls):null;
  if(cache&&cacheKey)try{const hit=await cache.match(cacheKey);if(hit?.body&&hit.headers.get('x-extraction-verified-complete')==='1'){const cached=await readBounded(hit.body,VERIFIED_CACHE_BYTES),rows=cached.trimEnd().split('\n').map(l=>JSON.parse(l));const summary=rows.pop();const ids=new Set<number>();if(summary?.type==='summary'&&summary.complete===true&&summary.expected===calls.length&&rows.length===calls.length&&rows.every(row=>obj(row)&&row.jsonrpc==='2.0'&&Number.isSafeInteger(row.id)&&row.id>=1&&row.id<=calls.length&&!ids.has(row.id)&&ids.add(row.id)&&resultMatches(calls[row.id-1],row.result))){const body=rows.map(row=>JSON.stringify(callerRow(row))).join('\n')+'\n'+JSON.stringify({...summary,cache:'hit'})+'\n';return new Response(body,{headers:{...streamHeaders,'x-extraction-stream-cache':'hit'}});}}}catch{}
- const release=admit(request.headers.get('cf-connecting-ip')??'unknown');if(!release)return json({error:'Holosol streaming capacity busy; retry this same batch'},429,{'retry-after':'2'});
+ const release=admit(request.headers.get('cf-connecting-ip')??'unknown',enc.encode(JSON.stringify(calls)).byteLength);if(!release)return json({error:'Holosol streaming capacity busy; retry this same batch'},429,{'retry-after':'2'});
  const controller=new AbortController();const clientAbort=()=>controller.abort();if(request.signal.aborted)controller.abort();else request.signal.addEventListener('abort',clientAbort,{once:true});
  const cleanup=()=>{request.signal.removeEventListener('abort',clientAbort);release();};
  const seen=new Uint8Array(calls.length);let received=0,errors=0,integrity=true;let cacheBytes=0,cacheParts:Uint8Array[]|null=cache&&cacheKey?[]:null;
