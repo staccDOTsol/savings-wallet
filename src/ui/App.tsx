@@ -486,6 +486,7 @@ export function App({ mode }: AppProps) {
           wireBytes: summary.byteLength,
           maxWireBytes: summary.maxByteLength,
           signerCount: summary.numRequiredSignatures,
+          originalFeePayer: summary.feePayer,
           existingSigCount: summary.preSignedIndexes.length,
           activeRoleLabel: activeMode === "swig" && swigState.deployed ? "Swig PDA role" : "Direct EOA signer",
           simulation: sim ? mapSimResult(sim, eoaAddress || summary.feePayer) : null,

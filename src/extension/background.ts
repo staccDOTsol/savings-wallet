@@ -36,6 +36,7 @@ import {
 import { validateAppSessionRequest } from "../core/app-scopes.ts";
 import { buildSwigSignTx } from "../core/swig.ts";
 import { checkAdditionalPayer, estimatedSwigFee, verifySwigFeePayer } from "../core/swig-fee-payer.ts";
+import { replaceFeeOnlySponsor } from "../core/swig-external-payer.ts";
 import { Connection, PublicKey, TransactionInstruction, VersionedTransaction, type Keypair } from "@solana/web3.js";
 import { LP_ZAP_PROGRAM_ID, SOL_MINT, SWIG_PROGRAM_ID } from "../core/codec.ts";
 import { compileUnsignedTransactionV1, parseTransactionV1, V1_MAX_TX_BYTES, V1_VERSION_PREFIX, type V1Config } from "../core/txv1.ts";
@@ -570,11 +571,15 @@ async function maybeWrapWithSwigSignV2(
   if (sm.mode !== "swig" || !sm.swigAddress || !sm.swigWalletAddress) {
     return { wireBytes: rawWire, wrappedInSwig: false, extraSigners: [] };
   }
-  const innerIxs: TransactionInstruction[] = [];
+  let innerIxs: TransactionInstruction[] = [];
   let alreadySwig = false;
   let targetsSwigWallet = false;
   let v1Config: V1Config | undefined;
   let cosigners: string[] = [];
+  let originalPayer = "";
+  let unresolvedExternal: string[] = [];
+  let sponsorReplaced = false;
+  let hadLookupTables = false;
 
   if (rawWire[0] === V1_VERSION_PREFIX) {
     const p = parseTransactionV1(rawWire);
@@ -591,19 +596,9 @@ async function maybeWrapWithSwigSignV2(
       if (p.signatures.some(sig => sig.some(b => b !== 0))) throw new RetryableApprovalError("Co-sign requests must start unsigned; sign the final outer message.");
       if (p.signerPubkeys[0] !== sm.swigWalletAddress || externalSigners.length < 1) throw new RetryableApprovalError("Co-sign request must contain the connected Swig payer and ephemeral signers.");
       cosigners = externalSigners;
-    } else if (externalSigners.length > 0) {
-      const hasPreSigned = p.signatures.some(
-        (sig, idx) =>
-          p.signerPubkeys[idx] !== sm.swigWalletAddress &&
-          p.signerPubkeys[idx] !== payerPubkey &&
-          sig.some((b) => b !== 0),
-      );
-      const shortExt = `${externalSigners[0].slice(0, 4)}…${externalSigners[0].slice(-4)}`;
-      throw new RetryableApprovalError(
-        hasPreSigned
-          ? `Co-signed tx (${p.numRequiredSignatures} signers, incl. ${shortExt}) can't wrap in Swig signV2 — switch to EOA pill.`
-          : `Tx requires external signer ${shortExt} (${p.numRequiredSignatures} signers) — can't wrap in Swig signV2. Switch to EOA pill or reuse an existing position.`,
-      );
+    } else {
+      unresolvedExternal = externalSigners;
+      originalPayer = p.signerPubkeys[0];
     }
     const isV1Writable = (idx: number) =>
       idx < p.numRequiredSignatures - p.numReadonlySignedAccounts ||
@@ -640,25 +635,32 @@ async function maybeWrapWithSwigSignV2(
     const externalSigners = requiredSigners.filter(
       (pk) => pk !== sm.swigWalletAddress && pk !== payerPubkey,
     );
-    if (externalSigners.length > 0) {
-      const hasPreSigned = vtx.signatures.some(
-        (sig, idx) =>
-          keys[idx] !== sm.swigWalletAddress &&
-          keys[idx] !== payerPubkey &&
-          sig.some((b) => b !== 0),
-      );
-      const shortExt = `${externalSigners[0].slice(0, 4)}…${externalSigners[0].slice(-4)}`;
-      throw new RetryableApprovalError(
-        hasPreSigned
-          ? `Co-signed tx (${msg.header.numRequiredSignatures} signers, incl. ${shortExt}) can't wrap in Swig signV2 — switch to EOA pill.`
-          : `Tx requires external signer ${shortExt} (${msg.header.numRequiredSignatures} signers) — can't wrap in Swig signV2. Switch to EOA pill or reuse an existing position.`,
-      );
-    }
+    unresolvedExternal = externalSigners;
+    originalPayer = requiredSigners[0];
     const lookups = "addressTableLookups" in msg ? msg.addressTableLookups : [];
     if (lookups.length > 0) {
-      throw new RetryableApprovalError(
-        "ALT-compressed dApp tx cannot yet wrap in Swig signV2 — switch to EOA pill for this route.",
-      );
+      // Jupiter v0 routing transactions routinely use ALTs. Resolve from the
+      // same production RPC, then compile full verified account metas into V1.
+      if (!["https://jup.ag","https://www.jup.ag"].includes(autoSaveOpts?.origin ?? "")) {
+        throw new RetryableApprovalError("ALT-compressed dApp tx requires a supported Swig route.");
+      }
+      const conn = new Connection(rpcUrl, "confirmed");
+      const tables = await Promise.all(lookups.map(async l => {
+        const table = (await conn.getAddressLookupTable(l.accountKey)).value;
+        if (!table || !table.key.equals(l.accountKey) ||
+            [...l.writableIndexes,...l.readonlyIndexes].some(i => i >= table.state.addresses.length)) {
+          throw new RetryableApprovalError("Jupiter lookup table missing or invalid. Refresh quote and retry.");
+        }
+        return table;
+      }));
+      const loaded = msg.getAccountKeys({addressLookupTableAccounts:tables});
+      keys.length = 0;
+      for (let i=0;i<loaded.length;i++) {
+        const pk = loaded.get(i);
+        if (!pk) throw new RetryableApprovalError("Jupiter ALT account missing.");
+        keys.push(pk.toBase58());
+      }
+      hadLookupTables = true;
     }
     for (const ix of msg.compiledInstructions) {
       const pid = keys[ix.programIdIndex];
@@ -677,6 +679,21 @@ async function maybeWrapWithSwigSignV2(
     }
   }
 
+  if (unresolvedExternal.length) {
+    const replacement = replaceFeeOnlySponsor({
+      inner: innerIxs, externalSigners: unresolvedExternal, originalPayer,
+      replacementPayer: outerPayerPubkey, origin: autoSaveOpts?.origin,
+    });
+    if (!replacement) {
+      const ext = unresolvedExternal[0];
+      const uses = innerIxs.filter(ix=>ix.keys.some(k=>k.pubkey.toBase58()===ext)).map(ix=>ix.programId.toBase58());
+      throw new RetryableApprovalError(
+        `${["https://jup.ag","https://www.jup.ag"].includes(autoSaveOpts?.origin ?? "") ? "Jupiter Ultra" : "This dApp"} requires external signer ${ext}: ${ext===originalPayer ? "the original transaction fee payer also participates in instructions that cannot safely be reassigned" : "an additional authorization, not the fee payer (e.g. RFQ counterparty)"}; ${uses.length ? "programs: "+[...new Set(uses)].join(", ") : "no safely replaceable signer role"}. Nothing signed. Locked LP position is unrelated. For Jupiter, ensure enough SOL for a non-sponsored AMM route and refresh the quote.`);
+    }
+    innerIxs = replacement.instructions;
+    sponsorReplaced = true;
+  }
+
   if (innerIxs.length === 0) {
     return { wireBytes: rawWire, wrappedInSwig: false, extraSigners: [] };
   }
@@ -691,6 +708,10 @@ async function maybeWrapWithSwigSignV2(
       if (decoded.signerPubkeys.length !== expected.size || decoded.signerPubkeys.some(pk => !expected.has(pk))) {
         throw new RetryableApprovalError("Swig wrapper changed the required co-signer set.");
       }
+    }
+    if (sponsorReplaced && sim.ok &&
+        (sim.payerDeltaLamports === null || sim.payerDeltaLamports < -estimatedSwigFee(decoded))) {
+      throw new RetryableApprovalError("Replacing Jupiter's fee sponsor would require rent or other SOL debits beyond network fees. Nothing signed. Retry without sponsorship or with already-created token accounts.");
     }
     try { verifySwigFeePayer(decoded, payerPubkey, outerPayerPubkey, sim); }
     catch (e) { throw new RetryableApprovalError(e instanceof Error ? e.message : "Invalid fee payer"); }
@@ -760,7 +781,7 @@ async function maybeWrapWithSwigSignV2(
     roleId: sm.roleId ?? 0,
     innerInstructions: innerIxs,
     rpcUrl,
-    format: rawWire[0] === V1_VERSION_PREFIX ? "v1" : "v0",
+    format: rawWire[0] === V1_VERSION_PREFIX || hadLookupTables ? "v1" : "v0",
     v1Config,
   });
   const sim = await simulateTx(wrapped.wireBytes, { rpcUrl, swigAddress: sm.swigAddress });
@@ -1147,7 +1168,7 @@ async function handleBridgeRequest(origin: string, req: BridgeRequest): Promise<
     const isDirectSignOnly =
       kind === "signTransaction" || kind === "signTransactionV1" || kind === "signAllTransactions";
     const ruleActive =
-      !returnForCosign && !(sm.mode === "swig" && isDirectSignOnly) &&
+      !returnForCosign && !(sm.mode === "swig" && (isDirectSignOnly || ["https://jup.ag","https://www.jup.ag"].includes(origin))) &&
       Boolean(cfg.autoApproveGlobal || cfg.autoApproveOrigins[origin]?.enabled);
     if (ruleActive) {
       const swigAddress = vault.getActiveAccount().swigAddress;

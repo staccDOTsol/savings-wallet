@@ -161,6 +161,7 @@ export interface ApprovalRequest {
   wireBytes: number;
   maxWireBytes: number;
   signerCount: number;
+  originalFeePayer?: string;
   existingSigCount: number;
   messageText?: string;
   activeRoleLabel?: string;

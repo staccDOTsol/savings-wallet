@@ -433,6 +433,11 @@ export function ApprovalView({
                 />
               </div>
             </div>
+            {request.originalFeePayer && directBroadcastSwig && request.signerCount > 1 && /^https:\/\/(www\.)?jup\.ag$/.test(request.origin) && (
+              <div className="sw-row-sub" style={{overflowWrap:"anywhere"}}>
+                Jupiter original fee payer: {request.originalFeePayer}. Ultra may use a gas sponsor/market maker. Swig uses your selected outer fee payer only if the other signer is safely replaceable; no position reuse or EOA switch is required.
+              </div>
+            )}
             <div className="sw-kv">
               <span className="sw-kv-k">Signers</span>
               <span className="sw-kv-v tnum">
@@ -808,7 +813,7 @@ export function ApprovalView({
       {error && (
         <div className="sw-alert sw-alert--danger" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           <span>{error}</span>
-          {onSwitchToEoa && directBroadcastSwig && !feeProblem && /swig|eoa pill|external signer|co-signed|privilegeescalation/i.test(error) && (
+          {onSwitchToEoa && directBroadcastSwig && !feeProblem && !/jupiter|external authoriz|fee sponsor/i.test(error) && /swig|eoa pill|external signer|co-signed|privilegeescalation/i.test(error) && (
             <button
               type="button"
               className="sw-btn sw-btn--sm sw-btn--full"
