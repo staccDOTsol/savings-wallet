@@ -103,6 +103,7 @@ export type PopupMessage =
       autoSave?: boolean;
       autoSaveInBps?: number;
       feePayerPubkey?: string;
+      replacementId?: string;
     }
   | { type: "swig:setAutoLock"; minutes: number }
   | {

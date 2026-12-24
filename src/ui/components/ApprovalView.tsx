@@ -1,3 +1,4 @@
+import type { RequotePreview } from "../../core/jupiter-requote.ts";
 import { useEffect, useMemo, useState } from "react";
 import {
   PRESET_ALLDOMAINS_TLDS,
@@ -18,6 +19,7 @@ interface ApprovalApproveOpts {
   autoSave?: boolean;
   autoSaveInBps?: number;
   feePayerPubkey?: string;
+  replacementId?: string;
 }
 
 interface ConfirmedTxInfo {
@@ -40,6 +42,7 @@ interface ApprovalViewProps {
   extLocked?: boolean;
   setupRequired?: boolean;
   directBroadcastSwig?: boolean;
+  replacement?: RequotePreview|null;
   feePayerAddress?: string | null;
   feePayerOptions?: Array<{pubkey: string; label: string}>;
   confirmedTx?: ConfirmedTxInfo | null;
@@ -107,6 +110,7 @@ export function ApprovalView({
   extLocked = false,
   setupRequired = false,
   directBroadcastSwig = false,
+  replacement = null,
   feePayerAddress = null,
   feePayerOptions = [],
   confirmedTx = null,
@@ -369,6 +373,15 @@ export function ApprovalView({
     );
   }
 
+  if (replacement && !confirmedTx) return <section className="sw-card">
+    <div className="sw-section-kicker">NEW JUPITER QUOTE • NOTHING SIGNED</div>
+    <h2>Review replacement AMM swap</h2>
+    <div className="sw-alert sw-alert--accent">The original {replacement.kind} cannot be authorized by this wallet. This is a different route, not the original RFQ or attestation. The dApp may report the original order as rejected.</div>
+    <div className="sw-well"><b>Same input (atomic units)</b><span className="mono" style={{overflowWrap:"anywhere"}}>{replacement.inputAmount} · {replacement.inputMint}</span><b>Output mint</b><span className="mono" style={{overflowWrap:"anywhere"}}>{replacement.outputMint}</span><b>Original quoted / minimum</b><span>{replacement.oldOutput} / {replacement.oldMin} ({replacement.oldSlippageBps/100}% slippage)</span><b>Replacement quoted / minimum</b><span>{replacement.output} / {replacement.minimum} ({replacement.slippageBps/100}% slippage)</span><b>AMM route</b><span>{replacement.route}</span><b>Fee payer / estimated network fee</b><span className="mono" style={{overflowWrap:"anywhere"}}>{replacement.feePayer} · {replacement.feeLamports} lamports</span><b>Simulated fee payer net change</b><span>{replacement.payerDelta} lamports (includes any rent)</span><b>Raw simulation</b><span>{replacement.rawSim}</span><b>Swig wrapped simulation</b><span>Passed</span><b>Auto-save</b><span>{replacement.savings}</span></div>
+    {error && <div className="sw-alert sw-alert--danger">{error}</div>}
+    <button className="sw-btn sw-btn--primary sw-btn--full" disabled={busy||readOnly||extLocked} onClick={()=>onApprove({replacementId:replacement.id})}>{busy?"Checking reviewed swap…":"Approve reviewed replacement & broadcast"}</button>
+    <button className="sw-btn sw-btn--ghost sw-btn--full" disabled={busy} onClick={onReject}>Reject both quotes</button>
+  </section>;
   const ctaLabel = request.returnForCosign && !readOnly ? (busy ? "Signing approved message…" : needsUnlock ? "Unlock & approve co-sign" : "Approve & return for co-sign") : readOnly
     ? "Preview Only (Watch Wallet)"
     : busy

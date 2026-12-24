@@ -1,3 +1,4 @@
+import type { RequotePreview } from "../core/jupiter-requote.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Connection, Keypair, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import {
@@ -364,6 +365,8 @@ export function App({ mode }: AppProps) {
   } | null>(null);
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [replacement, setReplacement] = useState<RequotePreview|null>(null);
+  useEffect(()=>setReplacement(null),[approval?.id]);
   const [statusBanner, setStatusBanner] = useState<{ kind: "accent" | "danger"; text: string } | null>(null);
 
   const [sendBusy, setSendBusy] = useState(false);
@@ -1362,6 +1365,7 @@ export function App({ mode }: AppProps) {
     autoSave?: boolean;
     autoSaveInBps?: number;
     feePayerPubkey?: string;
+    replacementId?: string;
   }) => {
     if (!approval) return;
     setApprovalBusy(true);
@@ -1385,6 +1389,7 @@ export function App({ mode }: AppProps) {
         const resp = await sendPopupMsg<{
           ok?: boolean;
           locked?: boolean;
+          replacement?: RequotePreview;
           error?: string;
           result?: {
             directBroadcast?: boolean;
@@ -1404,8 +1409,11 @@ export function App({ mode }: AppProps) {
           ...(typeof opts?.autoSave === "boolean" ? { autoSave: opts.autoSave } : {}),
           ...(typeof opts?.autoSaveInBps === "number" ? { autoSaveInBps: opts.autoSaveInBps } : {}),
           ...(opts?.feePayerPubkey ? { feePayerPubkey: opts.feePayerPubkey } : {}),
+          ...(opts?.replacementId ? {replacementId:opts.replacementId}:{}),
         });
+        if(resp?.replacement){setReplacement(resp.replacement);return;}
         if (!resp?.ok) {
+          if(opts?.replacementId) setReplacement(null);
           if (resp?.locked) setExtLocked(true);
           throw new Error(resp?.error ?? "Background worker rejected approval");
         }
@@ -1667,6 +1675,7 @@ export function App({ mode }: AppProps) {
                   extSignerMode === "swig" &&
                   approval.kind !== "signMessage",
               )}
+              replacement={replacement}
               feePayerAddress={extFeePayer}
               feePayerOptions={extFeePayerOptions}
               confirmedTx={confirmedTx}

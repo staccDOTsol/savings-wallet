@@ -36,6 +36,7 @@ import {
 import { validateAppSessionRequest } from "../core/app-scopes.ts";
 import { buildSwigSignTx } from "../core/swig.ts";
 import { checkAdditionalPayer, estimatedSwigFee, verifySwigFeePayer } from "../core/swig-fee-payer.ts";
+import { parseIntent, fetchReplacement, validateAncillary, JUP6, RFQ, ATTEST, JUP_ORIGINS, type RequotePreview } from "../core/jupiter-requote.ts";
 import { replaceFeeOnlySponsor } from "../core/swig-external-payer.ts";
 import { Connection, PublicKey, TransactionInstruction, VersionedTransaction, type Keypair } from "@solana/web3.js";
 import { LP_ZAP_PROGRAM_ID, SOL_MINT, SWIG_PROGRAM_ID } from "../core/codec.ts";
@@ -53,6 +54,7 @@ interface PendingEntry {
   resolve: (value: BridgeResponse) => void;
   windowId?: number;
   inFlight?: boolean;
+  replacement?: { preview: RequotePreview; wrapped: SwigWrapResult; authority: string; payer: string; rpcUrl: string };
 }
 
 class RetryableApprovalError extends Error {
@@ -62,6 +64,9 @@ class RetryableApprovalError extends Error {
   }
 }
 
+class JupiterReplacementRequired extends RetryableApprovalError {
+  constructor(public instructions: TransactionInstruction[], public external: string[]) { super("Jupiter requires distinct counterparty authorization. A new AMM quote must be reviewed."); }
+}
 const SESSION_UNLOCK_KEY = "swig_session_unlock_v1";
 const SIGNER_MODE_KEY = "swig_lping_signer_mode_v1";
 const CANONICAL_SYMBOL_MINTS: Record<string, string> = {
@@ -685,6 +690,12 @@ async function maybeWrapWithSwigSignV2(
       replacementPayer: outerPayerPubkey, origin: autoSaveOpts?.origin,
     });
     if (!replacement) {
+      if (JUP_ORIGINS.includes(autoSaveOpts?.origin ?? "") && !returnForCosign) {
+        const candidates=innerIxs.filter(ix=>[JUP6,RFQ].includes(ix.programId.toBase58()));
+        if(candidates.length===1 && (candidates[0].programId.toBase58()===RFQ || unresolvedExternal.includes(ATTEST))) {
+          throw new JupiterReplacementRequired(innerIxs,unresolvedExternal);
+        }
+      }
       const ext = unresolvedExternal[0];
       const uses = innerIxs.filter(ix=>ix.keys.some(k=>k.pubkey.toBase58()===ext)).map(ix=>ix.programId.toBase58());
       throw new RetryableApprovalError(
@@ -796,6 +807,56 @@ async function maybeWrapWithSwigSignV2(
     autoSaved: false,
     autoSaveFallback,
   };
+}
+
+async function prepareReplacement(entry: PendingEntry, err: JupiterReplacementRequired, msg: Extract<PopupMessage,{type:"swig:resolveApproval"}>) {
+  const approval=entry.approval;
+  if(!JUP_ORIGINS.includes(approval.origin)||approval.returnForCosign||approval.txsBase64?.length!==1||approval.kind==="signAllTransactions"||!withinBridgeTimeout(approval.createdAt,Date.now())) throw new Error("Only a live single Jupiter swap may be replaced.");
+  await verifySelection(approval);
+  const cfg=await loadWalletConfig(vaultStorage), sm=await loadSignerMode(), authority=vault.getActiveAccount().pubkey;
+  if(sm.mode!=="swig"||!sm.swigWalletAddress||sm.swigWalletAddress!==approval.expectedAccount) throw new Error(RECONNECT);
+  const payer=msg.feePayerPubkey||authority;
+  if(payer!==authority&&!vault.listPublicAccounts().some(a=>a.kind==="keypair"&&a.pubkey===payer)) throw new Error("Choose an approved vault fee payer.");
+  const conn=new Connection(cfg.rpcUrl,"confirmed");
+  const route=err.instructions.find(ix=>[JUP6,RFQ].includes(ix.programId.toBase58()))!;
+  // Refuse unrelated original operations instead of dropping them during requote.
+  const allowed=new Set([JUP6,RFQ,"11111111111111111111111111111111","ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL","TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA","TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"]);
+  if(err.instructions.some(ix=>!allowed.has(ix.programId.toBase58()))) throw new Error("Jupiter transaction contains unrelated operations; cannot replace the entire message.");
+  const intent=await parseIntent(route,sm.swigWalletAddress,conn);
+  const originalPayer=decodeTxSummary(decodeBase64(approval.txsBase64![0])).feePayer;
+  for(const ix of err.instructions) if(ix!==route) validateAncillary(ix,intent,originalPayer);
+  const fresh=await fetchReplacement(intent,conn);
+  const {blockhash}=await conn.getLatestBlockhash("confirmed");
+  const raw=compileUnsignedTransactionV1(intent.taker,blockhash,fresh.ixs.map(ix=>({programId:ix.programId.toBase58(),keys:ix.keys.map(k=>({address:k.pubkey.toBase58(),isSigner:k.isSigner,isWritable:k.isWritable})),data:new Uint8Array(ix.data)})),{computeUnitLimit:800000,loadedAccountsDataSizeLimit:67108864});
+  const rawSim=await simulateTx(raw.wireBytes,{rpcUrl:cfg.rpcUrl,swigAddress:sm.swigWalletAddress});
+  const wrapped=await maybeWrapWithSwigSignV2(raw.wireBytes,authority,cfg.rpcUrl,{enabled:msg.autoSave??true,inBps:msg.autoSaveInBps??45,origin:approval.origin},payer,false);
+  if(!wrapped.wrappedInSwig) throw new Error("Replacement could not use connected Swig.");
+  const summary=decodeTxSummary(wrapped.wireBytes);
+  const sim=await simulateTx(wrapped.wireBytes,{rpcUrl:cfg.rpcUrl,swigAddress:sm.swigWalletAddress});
+  if(!sim.ok) throw new Error("Replacement simulation failed: "+(sim.err??"unknown"));
+  verifySwigFeePayer(summary,authority,payer,sim);
+  const expiresAt=Math.min(Date.now()+25_000,approval.createdAt+180_000);
+  const preview:RequotePreview={...intent,id:crypto.randomUUID(),output:fresh.out,minimum:fresh.min,oldSlippageBps:intent.slippageBps,slippageBps:fresh.bps,feePayer:payer,feeLamports:estimatedSwigFee(summary).toString(),payerDelta:sim.payerDeltaLamports?.toString()??"Unavailable",rawSim:rawSim.ok?"Passed":rawSim.err??"Raw simulation failed",savings:wrapped.autoSaved?`${wrapped.autoSaveLamports} lamports locked atomically`:wrapped.autoSaveFallback?`Not applied: ${wrapped.autoSaveFallback}`:"Not applied",expiresAt,route:fresh.route};
+  entry.replacement={preview,wrapped,authority,payer,rpcUrl:cfg.rpcUrl};return preview;
+}
+
+async function approveReplacement(entry:PendingEntry,id:string) {
+  const p=entry.replacement;
+  if(!p||p.preview.id!==id||Date.now()>=p.preview.expiresAt||!withinBridgeTimeout(entry.approval.createdAt,Date.now())) {entry.replacement=undefined;throw new RetryableApprovalError("Replacement quote expired. Prepare a fresh quote; nothing signed.");}
+  await verifySelection(entry.approval);
+  const mode=await loadSignerMode(); const cfg=await loadWalletConfig(vaultStorage);
+  if(mode.mode!=="swig"||mode.swigWalletAddress!==p.preview.taker||vault.getActiveAccount().pubkey!==p.authority||cfg.rpcUrl!==p.rpcUrl) throw new RetryableApprovalError(RECONNECT);
+  const summary=decodeTxSummary(p.wrapped.wireBytes);
+  const valid=await new Connection(p.rpcUrl,"confirmed").isBlockhashValid(summary.recentBlockhash,{commitment:"confirmed"});
+  if(!valid.value) {entry.replacement=undefined;throw new RetryableApprovalError("Replacement blockhash expired. Prepare a fresh quote; nothing signed.");}
+  const sim=await simulateTx(p.wrapped.wireBytes,{rpcUrl:p.rpcUrl,swigAddress:mode.swigWalletAddress});
+  if(!sim.ok) throw new RetryableApprovalError("Reviewed replacement no longer simulates: "+(sim.err??"unknown"));
+  verifySwigFeePayer(summary,p.authority,p.payer,sim);await verifySelection(entry.approval);
+  let signed=await signWireTransaction(p.wrapped.wireBytes,vault.getActiveKeypair());
+  if(p.payer!==p.authority) signed=await signWireTransaction(signed,vault.getFeePayerKeypair(p.payer));
+  for(const signer of p.wrapped.extraSigners) signed=await signWireTransaction(signed,signer);
+  const sent=await sendAndConfirmWire(signed,p.rpcUrl);
+  return {directBroadcast:true,replacement:true,signature:sent.signature,slot:sent.slot,solscanUrl:`https://solscan.io/tx/${sent.signature}`,autoSaved:Boolean(p.wrapped.autoSaved),autoSaveLamports:p.wrapped.autoSaveLamports,autoSaveFallback:p.wrapped.autoSaveFallback};
 }
 
 async function resetAutoLock(): Promise<void> {
@@ -1186,7 +1247,8 @@ async function handleBridgeRequest(origin: string, req: BridgeRequest): Promise<
           const result = await executeApprovedAction(approval);
           return makeReply(req.id, true, result);
         } catch (e) {
-          return makeReply(req.id, false, undefined, e instanceof Error ? e.message : "Auto-approve execution failed");
+          if(!(e instanceof JupiterReplacementRequired)) return makeReply(req.id, false, undefined, e instanceof Error ? e.message : "Auto-approve execution failed");
+          // Real counterparty substitution always requires explicit replacement review.
         }
       }
     }
@@ -1458,7 +1520,7 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
       entry.inFlight = true;
       try {
         if (entry.approval.expectedAccount) await verifySelection(entry.approval);
-        if (msg.enableAutoApprove && !entry.approval.returnForCosign && !msg.feePayerPubkey && entry.approval.origin) {
+        if (msg.enableAutoApprove && !JUP_ORIGINS.includes(entry.approval.origin) && !entry.approval.returnForCosign && !msg.feePayerPubkey && entry.approval.origin) {
           const cfg = await loadWalletConfig(vaultStorage);
           cfg.autoApproveOrigins[entry.approval.origin] = {
             enabled: true,
@@ -1467,7 +1529,9 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
           };
           await saveWalletConfig(cfg, vaultStorage);
         }
-        const result = await executeApprovedAction(entry.approval, {
+        if(entry.replacement && Date.now()>=entry.replacement.preview.expiresAt) entry.replacement=undefined;
+        if(entry.replacement && !msg.replacementId) throw new RetryableApprovalError("Explicit review of the new Jupiter quote is required.");
+        const result = msg.replacementId ? await approveReplacement(entry,msg.replacementId) : await executeApprovedAction(entry.approval, {
           enabled: msg.autoSave ?? true,
           inBps: typeof msg.autoSaveInBps === "number" ? msg.autoSaveInBps : 45,
         }, msg.feePayerPubkey);
@@ -1482,7 +1546,7 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
               msg.id,
               false,
               undefined,
-              `User rejected the request. (Swig signV2 already confirmed on-chain: ${rObj.solscanUrl ?? `https://solscan.io/tx/${rObj.signature}`})`,
+              `User rejected the request. (${(result as any)?.replacement?"Replacement AMM swap":"Swig signV2"} already confirmed on-chain: ${rObj.solscanUrl ?? `https://solscan.io/tx/${rObj.signature}`})`,
             ),
           );
           return { ok: true, result };
@@ -1491,7 +1555,12 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
         return { ok: true, result };
       } catch (e) {
         const errMsg = e instanceof Error ? e.message : "Action failed";
+        if(e instanceof JupiterReplacementRequired) {
+          try { const replacement=await prepareReplacement(entry,e,msg);entry.inFlight=false;return {ok:true,replacement}; }
+          catch(prep) {entry.inFlight=false;return {ok:false,error:prep instanceof Error?prep.message:String(prep)};}
+        }
         if (e instanceof RetryableApprovalError) {
+          if(msg.replacementId) entry.replacement=undefined;
           // Pre-sign sim/guard failure — keep request alive so user can switch signer / retry / reject!
           entry.inFlight = false;
           return { ok: false, error: errMsg };
