@@ -13,11 +13,14 @@ export function canonicalAta(wallet:string,mint:string,program:string) { return 
 function isATA(addr:string,mint:string,wallet:string) { return PROGRAMS.some(p=>canonicalAta(wallet,mint,p)===addr); }
 function guard(ok:unknown,msg:string):asserts ok { if (!ok) throw new Error('Jupiter replacement blocked: '+msg); }
 const disc=(d:number[])=>Buffer.from(d).toString('hex');
+const ATTESTED_DISCS=new Set([disc([160,117,44,52,220,77,81,64]),disc([37,46,249,126,201,162,56,202])]);
 const routes = new Map([
   [disc([229,23,203,151,122,227,173,42]),{taker:1,src:2,dst:3,srcMint:-1,dstMint:5,extraDst:4,off:-19}],
   [disc([193,32,155,51,65,214,156,129]),{taker:2,src:3,dst:6,srcMint:7,dstMint:8,extraDst:-1,off:-19}],
   [disc([187,100,250,204,49,196,175,20]),{taker:0,src:1,dst:2,srcMint:3,dstMint:4,extraDst:7,off:8}],
   [disc([209,152,83,147,124,254,216,233]),{taker:1,src:2,dst:5,srcMint:6,dstMint:7,extraDst:-1,off:9}],
+  [disc([160,117,44,52,220,77,81,64]),{taker:0,src:1,dst:2,srcMint:3,dstMint:4,extraDst:7,off:8}],
+  [disc([37,46,249,126,201,162,56,202]),{taker:1,src:2,dst:5,srcMint:6,dstMint:7,extraDst:-1,off:9}],
 ]);
 export async function parseIntent(ix:TransactionInstruction,wallet:string,conn:Connection,original=true):Promise<SwapIntent> {
   const program=ix.programId.toBase58(), d=Buffer.from(ix.data), k=(i:number)=>ix.keys[i]?.pubkey.toBase58()??'';
@@ -32,7 +35,8 @@ export async function parseIntent(ix:TransactionInstruction,wallet:string,conn:C
     guard(k(10)===SYS,'unexpected RFQ system program');
     inputAmount=d.readBigUInt64LE(8);out=d.readBigUInt64LE(16);slippageBps=0;kind='RFQ';
   } else {
-    guard(program===JUP6,'not Jupiter routing'); const r=routes.get(d.subarray(0,8).toString('hex')); guard(r,'unsupported or non-ExactIn Jupiter route');
+    guard(program===JUP6,'not Jupiter routing'); const discriminator=d.subarray(0,8).toString('hex'); const r=routes.get(discriminator); guard(r,'unsupported or non-ExactIn Jupiter route');
+    guard(original||!ATTESTED_DISCS.has(discriminator),'fresh route still requires attestation');
     guard(k(r.taker)===wallet&&ix.keys[r.taker].isSigner,'route taker differs from connected wallet');
     outputMint=k(r.dstMint); inputMint=k(r.srcMint);
     if(r.srcMint<0) {
