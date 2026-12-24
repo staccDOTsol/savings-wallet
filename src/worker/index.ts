@@ -1,3 +1,4 @@
+import { handleExtractionRpc } from "./extraction-rpc.ts";
 import { parseExtractionShare, extractionHtml, extractionPng } from "./extraction-share.ts";
 import { counters, formatCounter, freshPrices, type CounterState } from "../core/counters.ts";
 import { isValidPubkey } from "../core/codec.ts";
@@ -470,6 +471,8 @@ export default {
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
+
+    if (path === "/api/extraction-rpc") return handleExtractionRpc(request);
 
     if ((path === "/extraction-party" || path === "/og/extraction.png") && (request.method === "GET" || request.method === "HEAD")) {
       const share = parseExtractionShare(url);

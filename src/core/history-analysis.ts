@@ -257,12 +257,18 @@ type Sig={signature:string;slot:number;blockTime:number|null};
 export function validateHolosolEndpoint(endpoint:string){const u=new URL(endpoint);if(u.protocol!=="https:"||u.username||u.password||u.search||u.hash||!["holosol.xyz","rpc.holosol.xyz"].includes(u.hostname)||!(u.pathname==="/"||u.pathname==="/rpc"||/^\/s\/[A-Za-z0-9_-]{8,128}$/.test(u.pathname)))throw Error("Enter a Holosol HTTPS RPC URL or existing prepaid session URL.");return u.href;}
 export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:string;pageSize:number;batchSize:number;maxTransactions:number;signal:AbortSignal;onProgress:(p:ScanProgress)=>void;onPartial?:(txs:TxAnalysis[])=>void;allowPublicFallback?:boolean;provider?:"holosol"|"public";authKind?:"prepaid"|"fleet"}):Promise<{transactions:TxAnalysis[];progress:ScanProgress}>{
  const publicRpc=opts.provider==="public";
- const rpc=publicRpc?"https://api.mainnet-beta.solana.com":validateHolosolEndpoint(opts.rpc);if(opts.wallets.some(w=>!isValidPubkey(w)))throw Error("Invalid Solana public address.");
+ const rpc=publicRpc?(typeof window!=="undefined" ? "/api/extraction-rpc" : "https://api.mainnet-beta.solana.com"):validateHolosolEndpoint(opts.rpc);if(opts.wallets.some(w=>!isValidPubkey(w)))throw Error("Invalid Solana public address.");
  const wallets=new Set(opts.wallets);let id=1;
- const req=async(body:unknown):Promise<unknown>=>{const r=await fetch(rpc,{method:"POST",headers:{"content-type":"application/json",...(!publicRpc&&opts.apiKey?(opts.authKind==="fleet"?{"x-holosol-fleet-token":opts.apiKey}:opts.apiKey.startsWith("hs_")?{authorization:"Bearer "+opts.apiKey}:{"x-holosol-session":opts.apiKey}):{})},body:JSON.stringify(body),signal:opts.signal,referrerPolicy:"no-referrer",cache:"no-store",redirect:"error"});
- if(r.status===402)throw Error("Holosol credits required. Use an existing funded URL/key; no purchase was made.");if(!r.ok)throw Error("Holosol HTTP "+r.status);const v=await r.json();if(v?.error?.code===-32042)throw Error("Holosol credits required. No payment was initiated.");return v;};
+ const req=async(body:unknown):Promise<unknown>=>{
+  for(let attempt=0;;attempt++){
+   const r=await fetch(rpc,{method:"POST",headers:{"content-type":"application/json",...(!publicRpc&&opts.apiKey?(opts.authKind==="fleet"?{"x-holosol-fleet-token":opts.apiKey}:opts.apiKey.startsWith("hs_")?{authorization:"Bearer "+opts.apiKey}:{"x-holosol-session":opts.apiKey}):{})},body:JSON.stringify(body),signal:opts.signal,referrerPolicy:"no-referrer",cache:"no-store",redirect:"error"});
+   if(publicRpc&&r.status===429&&attempt<4){const wait=Math.min(5000,Math.max(1000,(Number(r.headers.get("retry-after"))||2)*1000));await new Promise<void>((resolve,reject)=>{const t=setTimeout(()=>{opts.signal.removeEventListener("abort",abort);resolve();},wait);const abort=()=>{clearTimeout(t);reject(new Error("Stopped"));};opts.signal.addEventListener("abort",abort,{once:true});if(opts.signal.aborted)abort();});continue;}
+   if(r.status===402)throw Error("Holosol credits required. Use an existing funded URL/key; no purchase was made.");if(!r.ok)throw Error((publicRpc?"Public fallback HTTP ":"Holosol HTTP ")+r.status);
+   const v=await r.json();if(v?.error?.code===-32042)throw Error("Holosol credits required. No payment was initiated.");return v;
+  }
+ };
  const call=async<T>(method:string,params:unknown[]):Promise<T>=>{const v=await req({jsonrpc:"2.0",id:id++,method,params}) as RpcResp<T>;if(v.error)throw Error("Holosol "+method+": "+"RPC code "+v.error.code);if(v.result===undefined)throw Error("Missing "+method+" result");return v.result;};
- const sigs=new Map<string,Sig>(), transactions:TxAnalysis[]=[];const progress:ScanProgress={source:publicRpc?"Solana public RPC (fallback)":"Holosol RPC",discovered:0,loaded:0,missing:0,pages:0,accounts:0,orderUnknown:0,done:false};
+ const sigs=new Map<string,Sig>(), transactions:TxAnalysis[]=[];const progress:ScanProgress={source:publicRpc?"Solana public RPC (fallback via wallet)":"Holosol RPC",discovered:0,loaded:0,missing:0,pages:0,accounts:0,orderUnknown:0,done:false};
  const update=()=>opts.onProgress({...progress});
  const max=opts.maxTransactions;const pageSize=publicRpc?Math.min(opts.pageSize,1000):opts.pageSize,batchSize=publicRpc?Math.min(opts.batchSize,5):opts.batchSize;let historyEnded=true, accountDiscoveryFailed=false;
  const scanAccounts=new Set(wallets), scanned=new Set<string>(), touched=new Set<string>(), cursors=new Map<string,string>(), loaded=new Set<string>();

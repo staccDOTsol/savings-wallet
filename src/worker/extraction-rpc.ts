@@ -1,0 +1,119 @@
+import { decodeBase58, isValidPubkey, TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from "../core/codec.ts";
+
+// Intentionally separate from the metered Holosol RPC route. No session key,
+// authorization header, payment, arbitrary host, simulation or write method.
+const PUBLIC_PROVIDERS = [
+  "https://api.mainnet-beta.solana.com",
+  "https://solana-rpc.publicnode.com",
+  "https://api.mainnet.solana.com",
+] as const;
+const MAX_REQUEST_BYTES=64*1024;
+const MAX_RESPONSE_BYTES=4*1024*1024;
+const MAX_BATCH=5;
+const windows=new Map<string,{start:number;used:number}>();
+type Call={jsonrpc:"2.0";id:number;method:string;params:unknown[]};
+type Reply={jsonrpc:"2.0";id:number;result?:unknown;error?:{code:number;message:string}};
+const err=(id:number,code:number,message:string):Reply=>({jsonrpc:"2.0",id,error:{code,message}});
+const json=(body:unknown,status=200,extra:Record<string,string>={})=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff","referrer-policy":"no-referrer",...extra}});
+const obj=(x:unknown):x is Record<string,unknown>=>Boolean(x)&&typeof x==="object"&&!Array.isArray(x);
+const id=(x:unknown):x is number=>typeof x==="number"&&Number.isSafeInteger(x)&&x>0;
+const pub=(x:unknown):x is string=>typeof x==="string"&&isValidPubkey(x);
+const sig=(s:unknown):s is string=>{try{return typeof s==="string"&&s.length>=64&&s.length<=88&&decodeBase58(s,64).length===64;}catch{return false;}};
+const keysOnly=(x:Record<string,unknown>,ks:string[])=>Object.keys(x).every(k=>ks.includes(k));
+const range=(x:unknown,min:number,max:number)=>typeof x==="number"&&Number.isSafeInteger(x)&&x>=min&&x<=max;
+function normalize(raw:unknown):Call|null{
+  if(!obj(raw)||raw.jsonrpc!=="2.0"||!id(raw.id)||typeof raw.method!=="string"||!Array.isArray(raw.params)||!keysOnly(raw,["jsonrpc","id","method","params"]))return null;
+  const method=raw.method,p=raw.params,o=p[1];
+  if(p.length!==2||!obj(o))return null;
+  let params:unknown[];
+  switch(method){
+    case "getSignaturesForAddress":
+      if(!pub(p[0])||!keysOnly(o,["limit","before","commitment"])||!range(o.limit,1,1000)||(o.before!==undefined&&!sig(o.before))||o.commitment!=="finalized")return null;
+      params=[p[0],{limit:o.limit,commitment:"finalized",...(o.before?{before:o.before}:{})}];break;
+    case "getTransaction":
+      if(!sig(p[0])||!keysOnly(o,["encoding","commitment","maxSupportedTransactionVersion"])||o.encoding!=="jsonParsed"||o.commitment!=="finalized"||o.maxSupportedTransactionVersion!==1)return null;
+      params=[p[0],{encoding:"jsonParsed",commitment:"finalized",maxSupportedTransactionVersion:1}];break;
+    case "getBlock":
+      if(!range(p[0],0,Number.MAX_SAFE_INTEGER)||!keysOnly(o,["commitment","transactionDetails","rewards","maxSupportedTransactionVersion"])||o.commitment!=="finalized"||o.transactionDetails!=="signatures"||o.rewards!==false||o.maxSupportedTransactionVersion!==1)return null;
+      params=[p[0],{commitment:"finalized",transactionDetails:"signatures",rewards:false,maxSupportedTransactionVersion:1}];break;
+    case "getMultipleAccounts":
+      if(!Array.isArray(p[0])||p[0].length<1||p[0].length>100||!p[0].every(pub)||!keysOnly(o,["encoding","commitment"])||o.encoding!=="base64"||o.commitment!=="finalized")return null;
+      params=[p[0],{encoding:"base64",commitment:"finalized"}];break;
+    case "getTokenAccountsByOwner":
+      // This method uses three positional parameters; handled below.
+      return null;
+    default:return null;
+  }
+  return {jsonrpc:"2.0",id:raw.id,method,params};
+}
+export function validateExtractionRpc(raw:unknown):Call|null{
+  if(obj(raw)&&raw.method==="getTokenAccountsByOwner"&&raw.jsonrpc==="2.0"&&id(raw.id)&&keysOnly(raw,["jsonrpc","id","method","params"])&&Array.isArray(raw.params)&&raw.params.length===3){
+    const [owner,filter,config]=raw.params;
+    if(!pub(owner)||!obj(filter)||!keysOnly(filter,["programId"])||![TOKEN_PROGRAM_ID,TOKEN_2022_PROGRAM_ID].includes(String(filter.programId))||!obj(config)||!keysOnly(config,["encoding","commitment"])||config.encoding!=="base64"||config.commitment!=="finalized")return null;
+    return{jsonrpc:"2.0",id:raw.id,method:"getTokenAccountsByOwner",params:[owner,{programId:filter.programId},{encoding:"base64",commitment:"finalized"}]};
+  }
+  return normalize(raw);
+}
+async function readBounded(stream:ReadableStream<Uint8Array>|null,max:number):Promise<string>{
+ if(!stream)throw new Error("Empty body");
+ const reader=stream.getReader(),decoder=new TextDecoder();let len=0,body="";
+ try{while(true){const x=await reader.read();if(x.done)break;len+=x.value.byteLength;if(len>max){await reader.cancel();throw new Error("Body cap exceeded");}body+=decoder.decode(x.value,{stream:true});}return body+decoder.decode();}
+ finally{reader.releaseLock();}
+}
+function rate(ip:string,n:number):boolean{
+ const now=Date.now();let old=windows.get(ip);
+ if(!old||now-old.start>=10000){old={start:now,used:0};windows.set(ip,old);}
+ if(windows.size>2048)for(const [k,v] of windows){if(now-v.start>=10000||windows.size>2048)windows.delete(k);else break;}
+ if(old.used+n>48)return false;old.used+=n;return true;
+}
+async function cacheKey(call:Call,origin:string):Promise<Request>{
+ const data=new TextEncoder().encode(JSON.stringify([call.method,call.params]));
+ const hash=new Uint8Array(await crypto.subtle.digest("SHA-256",data));
+ const hex=Array.from(hash).map(n=>n.toString(16).padStart(2,"0")).join("");
+ return new Request(origin+"/__extraction_cache/"+hex);
+}
+const cacheTTL=(method:string)=>method==="getTransaction"||method==="getBlock"?86400:method==="getSignaturesForAddress"?20:60;
+async function lookup(call:Call,origin:string):Promise<Reply>{
+ const cache=(globalThis.caches as unknown as {default?:Cache}|undefined)?.default;
+ const ck=cache?await cacheKey(call,origin):null;
+ if(cache&&ck){try{const existing=await cache.match(ck);if(existing){const value=await existing.json();return{jsonrpc:"2.0",id:call.id,result:value};}}catch{/* cache unavailable; proceed */}}
+ let last:Reply=err(call.id,-32005,"Public mainnet read unavailable; no payment attempted");
+ let empty:Reply|null=null;
+ for(const endpoint of PUBLIC_PROVIDERS){
+  try{
+   const r=await fetch(endpoint,{method:"POST",headers:{"content-type":"application/json","accept":"application/json"},body:JSON.stringify(call),signal:AbortSignal.timeout(6500),redirect:"error"});
+   if(!r.ok)continue;
+   const data:unknown=JSON.parse(await readBounded(r.body,MAX_RESPONSE_BYTES));
+   if(!obj(data)||data.id!==call.id||data.jsonrpc!=="2.0")continue;
+   if(obj(data.error)){last=err(call.id,Number.isSafeInteger(data.error.code)?Number(data.error.code):-32005,"Public RPC method unavailable");continue;}
+   if(!Object.prototype.hasOwnProperty.call(data,"result"))continue;
+   const result=data.result;
+   // An archival miss from one public provider does not establish a missing tx.
+   if(result===null||call.method==="getSignaturesForAddress"&&Array.isArray(result)&&result.length===0){empty={jsonrpc:"2.0",id:call.id,result};continue;}
+   if(cache&&ck){try{const encoded=JSON.stringify(result);if(encoded.length<2*1024*1024)await cache.put(ck,new Response(encoded,{headers:{"content-type":"application/json","cache-control":"public, max-age="+cacheTTL(call.method)}}));}catch{/* no cache dependency */}}
+   return {jsonrpc:"2.0",id:call.id,result};
+  }catch{/* fallback to next fixed public endpoint */}
+ }
+ return empty??last;
+}
+export async function handleExtractionRpc(request:Request):Promise<Response>{
+ const url=new URL(request.url),origin=url.origin;
+ if(request.method!=="POST")return json({error:"Read-only JSON-RPC POST required"},405,{allow:"POST"});
+ const presentedOrigin=request.headers.get("origin");
+ if(presentedOrigin&&presentedOrigin!==origin||request.headers.get("sec-fetch-site")==="cross-site")return json({error:"Same-origin wallet request required"},403);
+ if(!/^application\/json(?:;|$)/i.test(request.headers.get("content-type")??""))return json({error:"JSON required"},415);
+ const length=Number(request.headers.get("content-length")??0);if(length>MAX_REQUEST_BYTES)return json({error:"Public fallback request exceeds limit"},413);
+ let raw:unknown;try{raw=JSON.parse(await readBounded(request.body,MAX_REQUEST_BYTES));}catch{return json({error:"Invalid or oversized RPC JSON"},400);}
+ const batch=Array.isArray(raw);
+ const list:unknown[]=Array.isArray(raw)?raw:[raw];
+ if(!list.length||list.length>MAX_BATCH)return json({error:"Public fallback batch must contain 1–5 calls"},400);
+ const calls=list.map(validateExtractionRpc);
+ if(calls.some(x=>x===null))return json({error:"Unsupported method, address/signature or public RPC parameters"},400);
+ const valid=calls as Call[];
+ if(new Set(valid.map(c=>c.id)).size!==valid.length)return json({error:"Duplicate RPC request ID"},400);
+ // Per-isolate safeguard in addition to upstream public provider limits, not a
+ // globally authoritative quota. No shared fleet/session pool is spent.
+ if(!rate(request.headers.get("cf-connecting-ip")??"unknown",valid.length))return json({error:"Public RPC read rate limit; retry shortly"},429,{"retry-after":"2"});
+ const results=await Promise.all(valid.map(c=>lookup(c,origin)));
+ return json(batch?results:results[0]);
+}
