@@ -13,7 +13,7 @@ function getPublicWallets(){try{return (new URL(location.href).searchParams.get(
 function safeDownload(name:string,body:string,type:string){const a=document.createElement("a");const url=URL.createObjectURL(new Blob([body],{type}));a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 export default function ExtractionParty({wallets:activeWallets,onBack}:{wallets:string[];onBack:()=>void}){
  const [walletInput,setWalletInput]=useState(getPublicWallets()||activeWallets.filter(Boolean).join(", "));
- const [rpc,setRpc]=useState("https://holosol.xyz/rpc"),[apiKey,setApiKey]=useState("");const [fallback,setFallback]=useState(true),[authKind,setAuthKind]=useState<"prepaid"|"fleet">("prepaid");
+ const [rpc,setRpc]=useState("https://holosol.xyz/rpc"),[apiKey,setApiKey]=useState("");const [fallback,setFallback]=useState(false),[authKind,setAuthKind]=useState<"prepaid"|"fleet">("prepaid");
  const [limit,setLimit]=useState(()=>getPublicWallets()?100:0),[page,setPage]=useState(10000),[batch,setBatch]=useState(128),[bps,setBps]=useState(45);
  const [txs,setTxs]=useState<TxAnalysis[]>([]),[progress,setProgress]=useState(initial),[busy,setBusy]=useState(false),[started,setStarted]=useState(false);
  const [error,setError]=useState(""),[copy,setCopy]=useState(""),[shareWallets,setShareWallets]=useState<string[]>([]);
@@ -58,7 +58,7 @@ export default function ExtractionParty({wallets:activeWallets,onBack}:{wallets:
   if(!addrs.length||addrs.some(a=>!isValidPubkey(a))){setError("Enter valid Solana public addresses (EOA/SWIG).");return;}
   if(!Number.isSafeInteger(page)||page<1||!Number.isSafeInteger(batch)||batch<1||!Number.isSafeInteger(limit)||limit<0){setError("Enter positive integer page/batch sizes and a nonnegative transaction budget.");return;}
   setBusy(true);setStarted(true);setShareWallets(addrs);setTxs([]);setProgress(initial);const c=new AbortController();ctl.current=c;
-  try {const result=await scanHistory({wallets:addrs,rpc,apiKey:apiKey.trim()||undefined,allowPublicFallback:fallback,provider:automatic||(!apiKey.trim()&&rpc==="https://holosol.xyz/rpc"&&fallback)?"public":"holosol",authKind,pageSize:automatic?100:page,batchSize:automatic?5:batch,maxTransactions:automatic?100:limit,signal:c.signal,onProgress:setProgress,onPartial:setTxs});setTxs(result.transactions);setProgress(result.progress);}
+  try {const result=await scanHistory({wallets:addrs,rpc,apiKey:apiKey.trim()||undefined,allowPublicFallback:fallback,provider:!apiKey.trim()&&rpc==="https://holosol.xyz/rpc"?"owned":"holosol",authKind,pageSize:automatic?100:page,batchSize:automatic?16:batch,maxTransactions:automatic?100:limit,signal:c.signal,onProgress:setProgress,onPartial:setTxs});setTxs(result.transactions);setProgress(result.progress);}
   catch(e){setError(e instanceof Error?e.message:"History scan failed");}
   finally{ctl.current=null;setBusy(false);}
  }
@@ -70,13 +70,13 @@ export default function ExtractionParty({wallets:activeWallets,onBack}:{wallets:
    <h1>EXTRACTION<br/><em>PARTY!</em></h1><p>Who ate your bags? Audit the tolls, the trades, and the savings you could have made.</p>
    <div className="ep-hero-pill">REAL RECEIPTS · ZERO SIGNATURES · NO FAIRY-TALE RETURNS</div>
   </header>
-  {getPublicWallets() && <div className="ep-coverage">Public address link starts a free 100-transaction quick scan. Choose a larger transaction budget or 0 for all history, and a funded Holosol session for uncapped historical reads. No billing occurs automatically.</div>}
+  {getPublicWallets() && <div className="ep-coverage">Public address link starts a 100-transaction quick scan using the owned Holosol cache. Choose 0 for all history; pages continue until the RPC confirms the end.</div>}
   {shared.has("card") && <div className="ep-coverage">SHARED PUBLIC SNAPSHOT · values supplied by the calculated share link, not independently verified. Rerun the scan to verify the original wallet history. <a href={"/og/extraction.png?"+publicShareParams.toString()} target="_blank" rel="noreferrer">View share image ↗</a></div>}
   <form className="ep-panel ep-inputs" onSubmit={e=>{e.preventDefault();void start();}}>
    <label>Wallet address(es) <span>EOA + Swig smart account; comma-separated</span><textarea aria-label="Public wallet addresses" value={walletInput} onChange={e=>setWalletInput(e.target.value)} disabled={busy} rows={2} placeholder="Solana public address"/></label>
    {activeWallets.length>0&&<button type="button" className="ep-small" disabled={busy} onClick={()=>setWalletInput(activeWallets.join(", "))}>Use my active accounts</button>}
    <details className="ep-details"><summary>RPC + history controls</summary>
-    <label>Holosol RPC (existing prepaid URL supported)<input value={rpc} type={rpc.includes("/s/")?"password":"url"} onChange={e=>setRpc(e.target.value)} disabled={busy}/></label>
+    <label>Advanced: direct Holosol RPC (optional)<input value={rpc} type={rpc.includes("/s/")?"password":"url"} onChange={e=>setRpc(e.target.value)} disabled={busy}/></label>
     <label>Existing prepaid API key or session token (optional)<input type="password" value={apiKey} autoComplete="off" onChange={e=>setApiKey(e.target.value)} disabled={busy}/></label>
     <label>Credential kind<select value={authKind} disabled={busy} onChange={e=>setAuthKind(e.target.value==="fleet"?"fleet":"prepaid")}><option value="prepaid">Prepaid session or API key</option><option value="fleet">Existing owned-fleet token</option></select></label>
     <label><span><input type="checkbox" checked={fallback} disabled={busy} onChange={e=>setFallback(e.target.checked)}/> Free public Solana RPC fallback if anonymous Holosol is unfunded (smaller provider limits; no hidden payment)</span></label>

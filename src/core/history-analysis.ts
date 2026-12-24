@@ -255,48 +255,30 @@ export type ScanProgress={source:string;discovered:number;loaded:number;missing:
 type RpcResp<T>={id:number;result?:T;error?:{code:number;message:string;data?:{providers?:Array<{provider:string;status:number|string;rpcCode?:number;outcome?:string}>}}};
 type Sig={signature:string;slot:number;blockTime:number|null};
 export function validateHolosolEndpoint(endpoint:string){const u=new URL(endpoint);if(u.protocol!=="https:"||u.username||u.password||u.search||u.hash||!["holosol.xyz","rpc.holosol.xyz"].includes(u.hostname)||!(u.pathname==="/"||u.pathname==="/rpc"||/^\/s\/[A-Za-z0-9_-]{8,128}$/.test(u.pathname)))throw Error("Enter a Holosol HTTPS RPC URL or existing prepaid session URL.");return u.href;}
-export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:string;pageSize:number;batchSize:number;maxTransactions:number;signal:AbortSignal;onProgress:(p:ScanProgress)=>void;onPartial?:(txs:TxAnalysis[])=>void;allowPublicFallback?:boolean;provider?:"holosol"|"public";authKind?:"prepaid"|"fleet"}):Promise<{transactions:TxAnalysis[];progress:ScanProgress}>{
- const publicRpc=opts.provider==="public";
- const rpc=publicRpc?(typeof window!=="undefined" ? "/api/extraction-rpc" : "https://api.mainnet-beta.solana.com"):validateHolosolEndpoint(opts.rpc);if(opts.wallets.some(w=>!isValidPubkey(w)))throw Error("Invalid Solana public address.");
+export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:string;pageSize:number;batchSize:number;maxTransactions:number;signal:AbortSignal;onProgress:(p:ScanProgress)=>void;onPartial?:(txs:TxAnalysis[])=>void;allowPublicFallback?:boolean;provider?:"holosol"|"owned"|"public";authKind?:"prepaid"|"fleet"}):Promise<{transactions:TxAnalysis[];progress:ScanProgress}>{
+ const publicRpc=opts.provider==="public",ownedRpc=opts.provider==="owned";
+ const rpc=ownedRpc?"/api/extraction-holosol-rpc":publicRpc?(typeof window!=="undefined" ? "/api/extraction-rpc" : "https://api.mainnet-beta.solana.com"):validateHolosolEndpoint(opts.rpc);if(opts.wallets.some(w=>!isValidPubkey(w)))throw Error("Invalid Solana public address.");
  const wallets=new Set(opts.wallets);let id=1;
  const req=async(body:unknown):Promise<unknown>=>{
   for(let attempt=0;;attempt++){
-   const r=await fetch(rpc,{method:"POST",headers:{"content-type":"application/json",...(!publicRpc&&opts.apiKey?(opts.authKind==="fleet"?{"x-holosol-fleet-token":opts.apiKey}:opts.apiKey.startsWith("hs_")?{authorization:"Bearer "+opts.apiKey}:{"x-holosol-session":opts.apiKey}):{})},body:JSON.stringify(body),signal:opts.signal,referrerPolicy:"no-referrer",cache:"no-store",redirect:"error"});
-   if(publicRpc&&r.status===429&&attempt<4){const wait=Math.min(5000,Math.max(1000,(Number(r.headers.get("retry-after"))||2)*1000));await new Promise<void>((resolve,reject)=>{const t=setTimeout(()=>{opts.signal.removeEventListener("abort",abort);resolve();},wait);const abort=()=>{clearTimeout(t);reject(new Error("Stopped"));};opts.signal.addEventListener("abort",abort,{once:true});if(opts.signal.aborted)abort();});continue;}
-   if(r.status===402)throw Error("Holosol credits required. Use an existing funded URL/key; no purchase was made.");if(!r.ok)throw Error((publicRpc?"Public fallback HTTP ":"Holosol HTTP ")+r.status);
+   const r=await fetch(rpc,{method:"POST",headers:{"content-type":"application/json",...(!publicRpc&&!ownedRpc&&opts.apiKey?(opts.authKind==="fleet"?{"x-api-key":opts.apiKey}:opts.apiKey.startsWith("hs_")?{authorization:"Bearer "+opts.apiKey}:{"x-holosol-session":opts.apiKey}):{})},body:JSON.stringify(body),signal:opts.signal,referrerPolicy:"no-referrer",cache:"no-store",redirect:"error"});
+   if((publicRpc||ownedRpc)&&r.status===429){const wait=Math.max(1000,(Number(r.headers.get("retry-after"))||2)*1000);await new Promise<void>((resolve,reject)=>{const t=setTimeout(()=>{opts.signal.removeEventListener("abort",abort);resolve();},wait);const abort=()=>{clearTimeout(t);reject(new Error("Stopped"));};opts.signal.addEventListener("abort",abort,{once:true});if(opts.signal.aborted)abort();});continue;}
+   // A transport-size rejection is not a data limit: split only the rejected batch.
+   if(r.status===413&&Array.isArray(body)&&body.length>1){const half=Math.ceil(body.length/2);const left=await req(body.slice(0,half)),right=await req(body.slice(half));return [...(Array.isArray(left)?left:[left]),...(Array.isArray(right)?right:[right])];}
+   if(r.status===402)throw Error("Holosol credits required. Use an existing funded URL/key; no purchase was made.");if(!r.ok)throw Error((publicRpc?"Public fallback HTTP ":ownedRpc?"Owned Holosol proxy HTTP ":"Holosol HTTP ")+r.status);
    const v=await r.json();if(v?.error?.code===-32042)throw Error("Holosol credits required. No payment was initiated.");return v;
   }
  };
  const call=async<T>(method:string,params:unknown[]):Promise<T>=>{const v=await req({jsonrpc:"2.0",id:id++,method,params}) as RpcResp<T>;if(v.error){const safe=publicRpc&&Array.isArray(v.error.data?.providers)?v.error.data.providers.map(p=>p.provider+" "+p.status+(p.rpcCode!==undefined?" RPC "+p.rpcCode:"")+(p.outcome?" "+p.outcome:"")).join("; "):"";
     throw Error((publicRpc?"Public mainnet":"Holosol")+" "+method+": RPC code "+v.error.code+(safe?" ("+safe+")":""));}if(v.result===undefined)throw Error("Missing "+method+" result");return v.result;};
- const sigs=new Map<string,Sig>(), transactions:TxAnalysis[]=[];const progress:ScanProgress={source:publicRpc?"Solana public RPC (fallback via wallet)":"Holosol RPC",discovered:0,loaded:0,missing:0,pages:0,accounts:0,orderUnknown:0,done:false};
+ const sigs=new Map<string,Sig>(), transactions:TxAnalysis[]=[];const progress:ScanProgress={source:publicRpc?"Solana public RPC (fallback via wallet)":ownedRpc?"Owned Holosol RPC · server cache":"Holosol RPC",discovered:0,loaded:0,missing:0,pages:0,accounts:0,orderUnknown:0,done:false};
  const update=()=>opts.onProgress({...progress});
  const max=opts.maxTransactions;const pageSize=publicRpc?Math.min(opts.pageSize,1000):opts.pageSize,batchSize=publicRpc?Math.min(opts.batchSize,5):opts.batchSize;let historyEnded=true, accountDiscoveryFailed=false;
  const scanAccounts=new Set(wallets), scanned=new Set<string>(), touched=new Set<string>(), cursors=new Map<string,string>(), loaded=new Set<string>();
+ const attempted=new Set<string>(),retried=new Set<string>();
  const chainOrder=new Map<number,Map<string,number>>();const mintDecimals=new Map<string,number>(),triedMints=new Set<string>();
  const order=()=>transactions.sort((a,b)=>a.slot-b.slot||((chainOrder.get(a.slot)?.get(a.signature)??0)-(chainOrder.get(b.slot)?.get(b.signature)??0)));
- try {
- // Current token accounts plus accounts discovered in historical transaction metadata (including closed
- // accounts). A fully orphaned closed token account never referenced by an owner tx remains unknowable.
- for(const w of wallets)for(const programId of [TOKEN_PROGRAM_ID,TOKEN_2022_PROGRAM_ID]){
-  try {const accounts=await call<{value:{pubkey:string}[]}>("getTokenAccountsByOwner",[w,{programId},{encoding:"base64",commitment:"finalized"}]);for(const a of accounts.value??[])if(isValidPubkey(a.pubkey))scanAccounts.add(a.pubkey);}
-  catch(e){if(String(e).includes("credits"))throw e;accountDiscoveryFailed=true;}
- }
- while([...scanAccounts].some(a=>!scanned.has(a))&&!opts.signal.aborted){
-  // One signature page per iteration: analyze and publish newly discovered
-  // transactions before advancing to older pages or other token accounts.
-  const w=[...scanAccounts].find(a=>!scanned.has(a))!;
-  if(max>0&&sigs.size>=max){historyEnded=false;break;}
-  const before=cursors.get(w);
-  const page=await call<Sig[]>("getSignaturesForAddress",[w,{limit:max>0?Math.min(pageSize,max-sigs.size):pageSize,commitment:"finalized",...(before?{before}:{})}]);
-  touched.add(w);progress.accounts=touched.size;progress.pages++;
-  for(const r of page)if(typeof r.signature==="string")sigs.set(r.signature,r);
-  progress.discovered=sigs.size;update();
-  if(page.length===0)scanned.add(w);
-  else {const last=page.at(-1)?.signature;if(!last||before===last)throw Error("RPC pagination did not advance.");cursors.set(w,last);}
-  if(max>0&&sigs.size>=max)historyEnded=false;
-  // Latest results first so partial coverage is immediately useful.
-  const entries=[...sigs.values()].filter(s=>!loaded.has(s.signature)).sort((a,b)=>b.slot-a.slot);
+ const fetchEntries=async(entries:Sig[])=>{
   for(let start=0;start<entries.length;start+=batchSize){if(opts.signal.aborted)break;const chunk=entries.slice(start,start+batchSize);
    const calls=chunk.map(s=>({jsonrpc:"2.0",id:id++,method:"getTransaction",params:[s.signature,{encoding:"jsonParsed",commitment:"finalized",maxSupportedTransactionVersion:1}]}));
    const res=await req(calls.length===1?calls[0]:calls);const responses=(Array.isArray(res)?res:[res]) as RpcResp<HistoryTx|null>[];
@@ -315,11 +297,42 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
     if(result?.value?.length!==mints.length)continue;
     result.value.forEach((a,j)=>{if(a&&(a.owner===TOKEN_PROGRAM_ID||a.owner===TOKEN_2022_PROGRAM_ID)){try{const d=decodeBase64(a.data[0]);if(d.length>=82&&d[45]===1)mintDecimals.set(mints[j],d[44]);}catch{}}});
    }catch{/* Missing decimals stay unknown; exact fee quantities are never invented. */}}
-   for(const c of calls){const r=byId.get(c.id),sig=String(c.params[0]);loaded.add(sig);if(r?.result?.meta&&r.result.transaction?.signatures?.[0]===sig){const tx=analyzeTx(r.result,wallets,mintDecimals);transactions.push(tx);for(const a of tx.ownedAccounts)if(isValidPubkey(a))scanAccounts.add(a);progress.loaded++;}else progress.missing++;}
-   update();opts.onPartial?.(order().slice());
+   for(const c of calls){const r=byId.get(c.id),sig=String(c.params[0]);attempted.add(sig);if(r?.result?.meta&&r.result.transaction?.signatures?.[0]===sig){loaded.add(sig);const tx=analyzeTx(r.result,wallets,mintDecimals);transactions.push(tx);for(const a of tx.ownedAccounts)if(isValidPubkey(a))scanAccounts.add(a);progress.loaded++;}}
+   progress.missing=sigs.size-loaded.size;update();opts.onPartial?.(order().slice());
   }
+ };
+ try {
+ // Current token accounts plus accounts discovered in historical transaction metadata (including closed
+ // accounts). A fully orphaned closed token account never referenced by an owner tx remains unknowable.
+ for(const w of wallets)for(const programId of [TOKEN_PROGRAM_ID,TOKEN_2022_PROGRAM_ID]){
+  try {const accounts=await call<{value:{pubkey:string}[]}>("getTokenAccountsByOwner",[w,{programId},{encoding:"base64",commitment:"finalized"}]);for(const a of accounts.value??[])if(isValidPubkey(a.pubkey))scanAccounts.add(a.pubkey);}
+  catch(e){if(String(e).includes("credits"))throw e;accountDiscoveryFailed=true;}
+ }
+ do {
+ while([...scanAccounts].some(a=>!scanned.has(a))&&!opts.signal.aborted){
+  // One signature page per iteration: analyze and publish newly discovered
+  // transactions before advancing to older pages or other token accounts.
+  const w=[...scanAccounts].find(a=>!scanned.has(a))!;
+  if(max>0&&sigs.size>=max){historyEnded=false;break;}
+  const before=cursors.get(w);
+  const page=await call<Sig[]>("getSignaturesForAddress",[w,{limit:max>0?Math.min(pageSize,max-sigs.size):pageSize,commitment:"finalized",...(before?{before}:{})}]);
+  touched.add(w);progress.accounts=touched.size;progress.pages++;
+  for(const r of page)if(typeof r.signature==="string")sigs.set(r.signature,r);
+  progress.discovered=sigs.size;update();
+  if(page.length===0)scanned.add(w);
+  else {const last=page.at(-1)?.signature;if(!last||before===last)throw Error("RPC pagination did not advance.");cursors.set(w,last);}
+  if(max>0&&sigs.size>=max)historyEnded=false;
+  // Latest results first so partial coverage is immediately useful.
+  const entries=[...sigs.values()].filter(s=>!attempted.has(s.signature)).sort((a,b)=>b.slot-a.slot);
+  await fetchEntries(entries);
   if(!historyEnded)break;
  }
+ // Retry only missing receipts, never replay already successful responses. A
+ // recovered receipt may discover another token account; enumerate its pages.
+ const retry=[...sigs.values()].filter(x=>!loaded.has(x.signature)&&!retried.has(x.signature));
+ retry.forEach(x=>retried.add(x.signature));if(retry.length&&!opts.signal.aborted)await fetchEntries(retry);
+ }while(historyEnded&&!opts.signal.aborted&&[...scanAccounts].some(a=>!scanned.has(a)));
+ progress.missing=sigs.size-loaded.size;
  // A multi-address history cannot resolve intra-slot chronology from signature pages alone.
  // Obtain actual block-signature ordering; if archival metadata is unavailable, don't mark those
  // trades as precise or use them for basis/replay.
@@ -333,7 +346,7 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  progress.done=!opts.signal.aborted&&historyEnded&&!accountDiscoveryFailed&&progress.missing===0&&progress.loaded===progress.discovered&&progress.orderUnknown===0;
  progress.reason=opts.signal.aborted?"Stopped":!historyEnded?"User-selected transaction budget reached":accountDiscoveryFailed?"Some token-account discovery unavailable":progress.missing?"Some transactions unavailable":progress.orderUnknown?"Some same-slot trades have unavailable ordering":undefined;
  }catch(e){progress.reason=opts.signal.aborted?"Stopped":e instanceof Error?e.message:"RPC failed";}
- if(!publicRpc&&opts.allowPublicFallback&&!opts.apiKey&&new URL(rpc).pathname==="/rpc"&&!opts.signal.aborted&&progress.loaded===0&&(/credits required|Failed to fetch|Holosol HTTP (402|403)|NetworkError|fetch failed/i.test(progress.reason??""))){
+ if(!publicRpc&&!ownedRpc&&opts.allowPublicFallback&&!opts.apiKey&&new URL(rpc).pathname==="/rpc"&&!opts.signal.aborted&&progress.loaded===0&&(/credits required|Failed to fetch|Holosol HTTP (402|403)|NetworkError|fetch failed/i.test(progress.reason??""))){
   return scanHistory({...opts,provider:"public",allowPublicFallback:false});
  }
  update();return{transactions,progress};
