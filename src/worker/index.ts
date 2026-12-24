@@ -1,4 +1,5 @@
 import { handleExtractionPrices } from "./extraction-prices.ts";
+import { handleHolosolExtractionStream } from "./extraction-holosol-stream.ts";
 import { handleHolosolExtractionRpc } from "./extraction-holosol-rpc.ts";
 import { handleExtractionRpc } from "./extraction-rpc.ts";
 import { parseExtractionShare, extractionHtml, extractionPng } from "./extraction-share.ts";
@@ -475,6 +476,7 @@ export default {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
+    if (path === "/api/extraction-holosol-stream") return handleHolosolExtractionStream(request, env.HOLOSOL_READ_API_KEY, ctx);
     if (path === "/api/extraction-holosol-rpc") return handleHolosolExtractionRpc(request, env.HOLOSOL_READ_API_KEY, ctx);
     if (path === "/api/extraction-rpc") return handleExtractionRpc(request);
     if (path === "/api/extraction-prices") return handleExtractionPrices(request);
