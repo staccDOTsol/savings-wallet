@@ -251,7 +251,7 @@ export function summarize(txs:TxAnalysis[],bps=45):HistorySummary{
  s.rows=[...basis.values()].map(r=>({...r,unknownQty:r.unknownQty+(unknown.get(r.asset)??0)}));s.replay=[...replay.values()];s.monthly=[...daily.values()];return s;
 }
 
-export type ScanProgress={source:string;discovered:number;loaded:number;missing:number;pages:number;accounts:number;orderUnknown:number;done:boolean;reason?:string};
+export type ScanProgress={source:string;discovered:number;loaded:number;missing:number;pages:number;accounts:number;orderUnknown:number;done:boolean;reason?:string;detail?:string};
 type RpcResp<T>={id:number;result?:T;error?:{code:number;message:string;data?:{providers?:Array<{provider:string;status:number|string;rpcCode?:number;outcome?:string}>}}};
 type Sig={signature:string;slot:number;blockTime:number|null};
 export function validateHolosolEndpoint(endpoint:string){const u=new URL(endpoint);if(u.protocol!=="https:"||u.username||u.password||u.search||u.hash||!["holosol.xyz","rpc.holosol.xyz"].includes(u.hostname)||!(u.pathname==="/"||u.pathname==="/rpc"||/^\/s\/[A-Za-z0-9_-]{8,128}$/.test(u.pathname)))throw Error("Enter a Holosol HTTPS RPC URL or existing prepaid session URL.");return u.href;}
@@ -262,9 +262,9 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  const req=async(body:unknown):Promise<unknown>=>{
   for(let attempt=0;;attempt++){
    const r=await fetch(rpc,{method:"POST",headers:{"content-type":"application/json",...(!publicRpc&&!ownedRpc&&opts.apiKey?(opts.authKind==="fleet"?{"x-api-key":opts.apiKey}:opts.apiKey.startsWith("hs_")?{authorization:"Bearer "+opts.apiKey}:{"x-holosol-session":opts.apiKey}):{})},body:JSON.stringify(body),signal:opts.signal,referrerPolicy:"no-referrer",cache:"no-store",redirect:"error"});
-   if((publicRpc||ownedRpc)&&r.status===429){throttleEpoch++;const wait=Math.max(1000,(Number(r.headers.get("retry-after"))||2)*1000);await new Promise<void>((resolve,reject)=>{const t=setTimeout(()=>{opts.signal.removeEventListener("abort",abort);resolve();},wait);const abort=()=>{clearTimeout(t);reject(new Error("Stopped"));};opts.signal.addEventListener("abort",abort,{once:true});if(opts.signal.aborted)abort();});continue;}
+   if((publicRpc||ownedRpc)&&r.status===429){throttleEpoch++;const wait=Math.max(1000,(Number(r.headers.get("retry-after"))||2)*1000);progress.detail="Upstream busy; retrying after "+Math.ceil(wait/1000)+"s. Existing receipts retained.";update();await new Promise<void>((resolve,reject)=>{const t=setTimeout(()=>{opts.signal.removeEventListener("abort",abort);resolve();},wait);const abort=()=>{clearTimeout(t);reject(new Error("Stopped"));};opts.signal.addEventListener("abort",abort,{once:true});if(opts.signal.aborted)abort();});continue;}
    // A transport-size rejection is not a data limit: split only the rejected batch.
-   if((r.status===413||ownedRpc&&(r.status===502||r.status===504))&&Array.isArray(body)&&body.length>1){throttleEpoch++;const half=Math.ceil(body.length/2);const left=await req(body.slice(0,half)),right=await req(body.slice(half));return [...(Array.isArray(left)?left:[left]),...(Array.isArray(right)?right:[right])];}
+   if((r.status===413||ownedRpc&&(r.status===502||r.status===504))&&Array.isArray(body)&&body.length>1){throttleEpoch++;progress.detail="Upstream transport limit; subdividing the affected receipt batch.";update();const half=Math.ceil(body.length/2);const left=await req(body.slice(0,half)),right=await req(body.slice(half));return [...(Array.isArray(left)?left:[left]),...(Array.isArray(right)?right:[right])];}
    if(ownedRpc&&(r.status===502||r.status===504)&&!Array.isArray(body)&&body&&typeof body==="object"&&"id" in body&&"method" in body&&body.method==="getTransaction"){return {jsonrpc:"2.0",id:body.id,error:{code:-32005,message:"Transaction temporarily unavailable; will retry missing receipt"}};}
    if(r.status===402)throw Error("Holosol credits required. Use an existing funded URL/key; no purchase was made.");if(!r.ok)throw Error((publicRpc?"Public fallback HTTP ":ownedRpc?"Owned Holosol proxy HTTP ":"Holosol HTTP ")+r.status);
    const v=await r.json();if(v?.error?.code===-32042)throw Error("Holosol credits required. No payment was initiated.");return v;
@@ -328,37 +328,47 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
   // Cloudflare Workers Paid permits 1000 shared cache/subrequest calls per
   // invocation. Leave the upstream read itself room; this is transport-only.
   const fallbackBatch=ownedRpc?Math.min(batchSize,Math.floor((1000-1)/2)):batchSize;
-  // Prioritize the first useful receipts using the previously measured 128
-  // receipt latency window, then use the physical Cache API envelope.
-  // This is a first-paint scheduling choice, never a history or provider cap.
-  const firstSize=ownedRpc?Math.min(fallbackBatch,128):fallbackBatch;
-  const chunks=[entries.slice(0,firstSize)];
-  for(let i=firstSize;i<entries.length;i+=fallbackBatch)chunks.push(entries.slice(i,i+fallbackBatch));
-  // Measured four-way cold test: 512/512 in 15.12s vs 128 in 12s.
-  // Grow a read window on clean replies, reduce on actual upstream/Worker throttling.
-  // The upper window derives from the server's 8,000 work-unit peer envelope
-  // (4 per transaction) rather than limiting the total wallet history.
-  const transportMax=ownedRpc?Math.max(1,Math.floor(8000/(Math.max(1,fallbackBatch)*4))):1;
-  let target=ownedRpc?Math.min(4,transportMax):1,next=0,observedThrottle=throttleEpoch;
-  const active=new Map<number,Promise<Work>>();
-  const launch=(key:number)=>{
-   const calls=chunks[key].map(x=>({jsonrpc:"2.0",id:id++,method:"getTransaction",params:[x.signature,{encoding:"jsonParsed",commitment:"finalized",maxSupportedTransactionVersion:1}]}));
+  // Adapt individual request sizes from observed latency instead of assuming
+  // that the biggest physically allowable batch is the fastest cold request.
+  // 128 cold receipts took 12s; eight requests concurrently delivered 1024
+  // in <19s. Warm batches grow; slow or throttled batches shrink.
+  let windowSize=ownedRpc?Math.min(fallbackBatch,128):fallbackBatch;
+  const transportMax=(size:number)=>ownedRpc?Math.max(1,Math.floor(8000/(Math.max(1,size)*4))):1;
+  let target=ownedRpc?Math.min(8,transportMax(windowSize)):1,nextOffset=0,keyCounter=0,observedThrottle=throttleEpoch;
+  const active=new Map<number,{promise:Promise<Work>;size:number}>();
+  const launch=(part:Sig[])=>{
+   const key=keyCounter++,calls=part.map(x=>({jsonrpc:"2.0",id:id++,method:"getTransaction",params:[x.signature,{encoding:"jsonParsed",commitment:"finalized",maxSupportedTransactionVersion:1}]}));
    const epoch=throttleEpoch,t0=performance.now();
-   active.set(key,(async()=>{try{const res=await req(calls.length===1?calls[0]:calls);return{calls,responses:(Array.isArray(res)?res:[res]) as RpcResp<HistoryTx|null>[],epoch,elapsed:performance.now()-t0,key};}catch(e){return{calls,responses:[],epoch,elapsed:performance.now()-t0,key,failure:e instanceof Error?e.message:String(e)};}})());
+   const promise=(async()=>{try{const res=await req(calls.length===1?calls[0]:calls);return{calls,responses:(Array.isArray(res)?res:[res]) as RpcResp<HistoryTx|null>[],epoch,elapsed:performance.now()-t0,key};}catch(e){return{calls,responses:[],epoch,elapsed:performance.now()-t0,key,failure:e instanceof Error?e.message:String(e)};}})();
+   active.set(key,{promise,size:part.length});
   };
-  while((next<chunks.length||active.size)&&!opts.signal.aborted){
-   while(next<chunks.length&&active.size<target)launch(next++);
+  while((nextOffset<entries.length||active.size)&&!opts.signal.aborted){
+   let outstanding=[...active.values()].reduce((n,v)=>n+v.size,0);
+   while(nextOffset<entries.length&&active.size<target){
+    // Actual Worker admission envelope is 8k weighted units per peer.
+    const available=ownedRpc?Math.floor(8000/4)-outstanding:windowSize;
+    const size=Math.min(windowSize,available,entries.length-nextOffset);if(size<=0)break;
+    const part=entries.slice(nextOffset,nextOffset+size);nextOffset+=size;outstanding+=size;launch(part);
+   }
    if(!active.size)break;
-   const work=await Promise.race(active.values());active.delete(work.key);
+   progress.detail="Fetching "+outstanding.toLocaleString()+" receipts across "+active.size+" concurrent requests; "+(entries.length-nextOffset).toLocaleString()+" queued in this page.";
+   update();
+   const work=await Promise.race([...active.values()].map(v=>v.promise));active.delete(work.key);
    const {calls,responses}=work;
    if(work.failure&&/credits required|credits exhausted|HTTP 40[123]|HTTP 503/.test(work.failure))throw Error(work.failure);
    if(opts.signal.aborted)break;
    await consumeReceipts(calls,responses);
    const validCount=responses.filter(r=>!!r.result?.meta).length;
-   if(work.failure||throttleEpoch!==observedThrottle||validCount<calls.length){target=Math.max(1,Math.floor(target/2));observedThrottle=throttleEpoch;}
-   else if(ownedRpc&&target<transportMax)target++;
-
+   const constrained=work.failure||throttleEpoch!==observedThrottle||validCount<calls.length;
+   if(ownedRpc){
+    if(constrained){target=Math.max(1,Math.floor(target/2));windowSize=Math.max(1,Math.floor(windowSize/2));observedThrottle=throttleEpoch;}
+    else if(work.elapsed>18000){windowSize=Math.max(1,Math.floor(windowSize*0.7));}
+    else if(work.elapsed<3500){windowSize=Math.min(fallbackBatch,Math.max(windowSize+1,Math.floor(windowSize*1.5)));target=Math.min(transportMax(windowSize),target+1);}
+    else {target=Math.min(transportMax(windowSize),target+1);}
+    target=Math.min(target,transportMax(windowSize));
+   }
   }
+  progress.detail=undefined;update();
   // All outstanding promises handle their own rejections; AbortSignal stops
   // network work immediately when the user cancels.
  };
@@ -377,6 +387,7 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
   const w=[...scanAccounts].find(a=>!scanned.has(a))!;
   if(max>0&&sigs.size>=max){historyEnded=false;break;}
   const before=cursors.get(w);
+  progress.detail="Discovering next signature page.";update();
   const page=await call<Sig[]>("getSignaturesForAddress",[w,{limit:max>0?Math.min(pageSize,max-sigs.size):pageSize,commitment:"finalized",...(before?{before}:{})}]);
   touched.add(w);progress.accounts=touched.size;progress.pages++;
   for(const r of page)if(typeof r.signature==="string")sigs.set(r.signature,r);
@@ -398,6 +409,7 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  // A multi-address history cannot resolve intra-slot chronology from signature pages alone.
  // Obtain actual block-signature ordering; if archival metadata is unavailable, don't mark those
  // trades as precise or use them for basis/replay.
+ progress.detail="Resolving actual block order for trades in the same slot.";update();
  const counts=new Map<number,number>();for(const t of transactions)counts.set(t.slot,(counts.get(t.slot)??0)+1);
  for(const [slot,count] of counts)if(count>1){
   if(opts.signal.aborted)break;
@@ -405,6 +417,7 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
   catch{progress.orderUnknown+=count;for(const t of transactions)if(t.slot===slot){t.trade=null;t.replayLegs=[];t.ambiguous=true;}}
  }
  order();
+ progress.detail=undefined;
  progress.done=!opts.signal.aborted&&historyEnded&&!accountDiscoveryFailed&&progress.missing===0&&progress.loaded===progress.discovered&&progress.orderUnknown===0;
  progress.reason=opts.signal.aborted?"Stopped":!historyEnded?"User-selected transaction budget reached":accountDiscoveryFailed?"Some token-account discovery unavailable":progress.missing?"Some transactions unavailable":progress.orderUnknown?"Some same-slot trades have unavailable ordering":undefined;
  }catch(e){progress.reason=opts.signal.aborted?"Stopped":e instanceof Error?e.message:"RPC failed";}
