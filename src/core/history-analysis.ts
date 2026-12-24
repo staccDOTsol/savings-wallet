@@ -428,7 +428,10 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  // has actually returned; a single pending page bounds memory, not history.
  type PendingPage={wallet:string;before:string|undefined;limit:number;result:Promise<{rows:Sig[]}|{error:unknown}>};
  let pendingPage:PendingPage|undefined;
- const pageLimit=()=>max>0?Math.min(pageSize,max-sigs.size):pageSize;
+ // Start with a small real receipt page so a cold wallet can display results
+ // while the next provider-sized cursor page is being retrieved. This is a
+ // one-time streaming warm-up, not a cap on total history or later pages.
+ const pageLimit=()=>{const remaining=max>0?Math.min(pageSize,max-sigs.size):pageSize;return ownedRpc&&progress.pages===0?Math.min(remaining,32):remaining;};
  const prefetch=(w:string,before:string|undefined,limit:number)=>{
   const result=call<Sig[]>("getSignaturesForAddress",[w,{limit,commitment:"finalized",...(before?{before}:{})}]).then(rows=>({rows}),error=>({error}));
   pendingPage={wallet:w,before,limit,result};
@@ -454,7 +457,7 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
   const w=[...scanAccounts].find(a=>!scanned.has(a))!;
   if(max>0&&sigs.size>=max){historyEnded=false;break;}
   const before=cursors.get(w);
-  progress.detail="Discovering next signature page.";update();
+  progress.detail=ownedRpc&&progress.pages===0?"Fetching the first recent receipts; full history follows.":"Discovering next signature page.";update();
   const requestedLimit=pageLimit();let page:Sig[];
   if(pendingPage&&pendingPage.wallet===w&&pendingPage.before===before&&pendingPage.limit===requestedLimit){
    const ready=await pendingPage.result;pendingPage=undefined;if("error" in ready)throw ready.error;page=ready.rows;
