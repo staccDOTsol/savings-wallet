@@ -18,7 +18,8 @@ const MAX_REQUEST_BYTES=64*1024;
 const MAX_RESPONSE_BYTES=4*1024*1024;
 const MAX_BATCH=5;
 const windows=new Map<string,{start:number;used:number}>();
-type Call={jsonrpc:"2.0";id:number;method:string;params:unknown[]};
+export type ExtractionRpcCall={jsonrpc:"2.0";id:number;method:string;params:unknown[]};
+type Call=ExtractionRpcCall;
 type Reply={jsonrpc:"2.0";id:number;result?:unknown;error?:{code:number;message:string;data?:{providers:Attempt[]}}};
 const err=(id:number,code:number,message:string):Reply=>({jsonrpc:"2.0",id,error:{code,message}});
 const json=(body:unknown,status=200,extra:Record<string,string>={})=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff","referrer-policy":"no-referrer",...extra}});
@@ -28,14 +29,14 @@ const pub=(x:unknown):x is string=>typeof x==="string"&&isValidPubkey(x);
 const sig=(s:unknown):s is string=>{try{return typeof s==="string"&&s.length>=64&&s.length<=88&&decodeBase58(s,64).length===64;}catch{return false;}};
 const keysOnly=(x:Record<string,unknown>,ks:string[])=>Object.keys(x).every(k=>ks.includes(k));
 const range=(x:unknown,min:number,max:number)=>typeof x==="number"&&Number.isSafeInteger(x)&&x>=min&&x<=max;
-function normalize(raw:unknown):Call|null{
+function normalize(raw:unknown,holosol=false):Call|null{
   if(!obj(raw)||raw.jsonrpc!=="2.0"||!id(raw.id)||typeof raw.method!=="string"||!Array.isArray(raw.params)||!keysOnly(raw,["jsonrpc","id","method","params"]))return null;
   const method=raw.method,p=raw.params,o=p[1];
   if(p.length!==2||!obj(o))return null;
   let params:unknown[];
   switch(method){
     case "getSignaturesForAddress":
-      if(!pub(p[0])||!keysOnly(o,["limit","before","commitment"])||!range(o.limit,1,1000)||(o.before!==undefined&&!sig(o.before))||o.commitment!=="finalized")return null;
+      if(!pub(p[0])||!keysOnly(o,["limit","before","commitment"])||!range(o.limit,1,holosol?Number.MAX_SAFE_INTEGER:1000)||(o.before!==undefined&&!sig(o.before))||o.commitment!=="finalized")return null;
       params=[p[0],{limit:o.limit,commitment:"finalized",...(o.before?{before:o.before}:{})}];break;
     case "getTransaction":
       if(!sig(p[0])||!keysOnly(o,["encoding","commitment","maxSupportedTransactionVersion"])||o.encoding!=="jsonParsed"||o.commitment!=="finalized"||o.maxSupportedTransactionVersion!==1)return null;
@@ -44,7 +45,7 @@ function normalize(raw:unknown):Call|null{
       if(!range(p[0],0,Number.MAX_SAFE_INTEGER)||!keysOnly(o,["commitment","transactionDetails","rewards","maxSupportedTransactionVersion"])||o.commitment!=="finalized"||o.transactionDetails!=="signatures"||o.rewards!==false||o.maxSupportedTransactionVersion!==1)return null;
       params=[p[0],{commitment:"finalized",transactionDetails:"signatures",rewards:false,maxSupportedTransactionVersion:1}];break;
     case "getMultipleAccounts":
-      if(!Array.isArray(p[0])||p[0].length<1||p[0].length>100||!p[0].every(pub)||!keysOnly(o,["encoding","commitment"])||o.encoding!=="base64"||o.commitment!=="finalized")return null;
+      if(!Array.isArray(p[0])||p[0].length<1||(!holosol&&p[0].length>100)||!p[0].every(pub)||!keysOnly(o,["encoding","commitment"])||o.encoding!=="base64"||o.commitment!=="finalized")return null;
       params=[p[0],{encoding:"base64",commitment:"finalized"}];break;
     case "getTokenAccountsByOwner":
       // This method uses three positional parameters; handled below.
@@ -53,15 +54,15 @@ function normalize(raw:unknown):Call|null{
   }
   return {jsonrpc:"2.0",id:raw.id,method,params};
 }
-export function validateExtractionRpc(raw:unknown):Call|null{
+export function validateExtractionRpc(raw:unknown,holosol=false):Call|null{
   if(obj(raw)&&raw.method==="getTokenAccountsByOwner"&&raw.jsonrpc==="2.0"&&id(raw.id)&&keysOnly(raw,["jsonrpc","id","method","params"])&&Array.isArray(raw.params)&&raw.params.length===3){
     const [owner,filter,config]=raw.params;
     if(!pub(owner)||!obj(filter)||!keysOnly(filter,["programId"])||![TOKEN_PROGRAM_ID,TOKEN_2022_PROGRAM_ID].includes(String(filter.programId))||!obj(config)||!keysOnly(config,["encoding","commitment"])||config.encoding!=="base64"||config.commitment!=="finalized")return null;
     return{jsonrpc:"2.0",id:raw.id,method:"getTokenAccountsByOwner",params:[owner,{programId:filter.programId},{encoding:"base64",commitment:"finalized"}]};
   }
-  return normalize(raw);
+  return normalize(raw,holosol);
 }
-async function readBounded(stream:ReadableStream<Uint8Array>|null,max:number):Promise<string>{
+export async function readBounded(stream:ReadableStream<Uint8Array>|null,max:number):Promise<string>{
  if(!stream)throw new Error("Empty body");
  const reader=stream.getReader(),decoder=new TextDecoder();let len=0,body="";
  try{while(true){const x=await reader.read();if(x.done)break;len+=x.value.byteLength;if(len>max){await reader.cancel();throw new Error("Body cap exceeded");}body+=decoder.decode(x.value,{stream:true});}return body+decoder.decode();}
@@ -73,11 +74,11 @@ function rate(ip:string,n:number):boolean{
  if(windows.size>2048)for(const [k,v] of windows){if(now-v.start>=10000||windows.size>2048)windows.delete(k);else break;}
  if(old.used+n>48)return false;old.used+=n;return true;
 }
-async function cacheKey(call:Call,origin:string):Promise<Request>{
+export async function cacheKey(call:Call,origin:string,namespace="__extraction_cache"):Promise<Request>{
  const data=new TextEncoder().encode(JSON.stringify([call.method,call.params]));
  const hash=new Uint8Array(await crypto.subtle.digest("SHA-256",data));
  const hex=Array.from(hash).map(n=>n.toString(16).padStart(2,"0")).join("");
- return new Request(origin+"/__extraction_cache/"+hex);
+ return new Request(origin+"/"+namespace+"/"+hex);
 }
 const cacheTTL=(method:string)=>method==="getTransaction"||method==="getBlock"?86400:method==="getSignaturesForAddress"?20:60;
 async function lookup(call:Call,origin:string):Promise<Reply>{
@@ -132,7 +133,7 @@ export async function handleExtractionRpc(request:Request):Promise<Response>{
  const batch=Array.isArray(raw);
  const list:unknown[]=Array.isArray(raw)?raw:[raw];
  if(!list.length||list.length>MAX_BATCH)return json({error:"Public fallback batch must contain 1–5 calls"},400);
- const calls=list.map(validateExtractionRpc);
+ const calls=list.map(x=>validateExtractionRpc(x));
  if(calls.some(x=>x===null))return json({error:"Unsupported method, address/signature or public RPC parameters"},400);
  const valid=calls as Call[];
  if(new Set(valid.map(c=>c.id)).size!==valid.length)return json({error:"Duplicate RPC request ID"},400);

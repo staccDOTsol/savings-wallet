@@ -1,4 +1,5 @@
 import { handleExtractionPrices } from "./extraction-prices.ts";
+import { handleHolosolExtractionRpc } from "./extraction-holosol-rpc.ts";
 import { handleExtractionRpc } from "./extraction-rpc.ts";
 import { parseExtractionShare, extractionHtml, extractionPng } from "./extraction-share.ts";
 import { counters, formatCounter, freshPrices, type CounterState } from "../core/counters.ts";
@@ -91,6 +92,7 @@ async function readCounters(wallet: string | null) {
 interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
   SITE_URL?: string;
+  HOLOSOL_READ_API_KEY?: string;
 }
 
 const BASE_HEADERS: Record<string, string> = {
@@ -473,6 +475,7 @@ export default {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
+    if (path === "/api/extraction-holosol-rpc") return handleHolosolExtractionRpc(request, env.HOLOSOL_READ_API_KEY);
     if (path === "/api/extraction-rpc") return handleExtractionRpc(request);
     if (path === "/api/extraction-prices") return handleExtractionPrices(request);
 
