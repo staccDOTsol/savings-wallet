@@ -339,7 +339,7 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  };
  const fetchEntries=async(entries:Sig[])=>{
   if(!entries.length)return;
-  if(ownedRpc){
+  if(ownedRpc&&entries.length>Math.floor((1000-1)/2)){
    for(let i=0;i<entries.length;i+=batchSize){
     const requested=entries.slice(i,i+batchSize).filter(x=>!loaded.has(x.signature));
     if(requested.length&&!opts.signal.aborted)await streamReceipts(requested);
@@ -399,7 +399,7 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
   const page=await call<Sig[]>("getSignaturesForAddress",[w,{limit:max>0?Math.min(pageSize,max-sigs.size):pageSize,commitment:"finalized",...(before?{before}:{})}]);
   touched.add(w);progress.accounts=touched.size;progress.pages++;
   for(const r of page)if(typeof r.signature==="string")sigs.set(r.signature,r);
-  progress.discovered=sigs.size;update();
+  progress.discovered=sigs.size;progress.missing=sigs.size-loaded.size;update();
   if(page.length===0)scanned.add(w);
   else {const last=page.at(-1)?.signature;if(!last||before===last)throw Error("RPC pagination did not advance.");cursors.set(w,last);}
   if(max>0&&sigs.size>=max)historyEnded=false;

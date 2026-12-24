@@ -1519,3 +1519,5 @@
     grid-template-columns: 1fr;
   }
 }
+
+.sw-eco-link--party:not(.sw-eco-link--active){color:var(--accent);font-weight:800}

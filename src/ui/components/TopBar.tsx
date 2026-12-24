@@ -45,6 +45,7 @@ export function TopBar({
   const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
   const isSidePanel = params?.get("view") === "sidepanel";
   const isApproval = Boolean(params?.get("approval"));
+  const partyActive = mode === "pwa" && typeof location !== "undefined" && location.pathname === "/extraction-party";
 
   const handleToggleDock = async () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -116,12 +117,13 @@ export function TopBar({
             <a
               key={item.id}
               href={item.href}
-              className={`sw-eco-link ${item.id === "wallet" ? "sw-eco-link--active" : ""}`}
-              aria-current={item.id === "wallet" ? "page" : undefined}
+              className={`sw-eco-link ${item.id === "wallet" && !partyActive ? "sw-eco-link--active" : ""}`}
+              aria-current={item.id === "wallet" && !partyActive ? "page" : undefined}
             >
               {item.label}
             </a>
           ))}
+          <a href="/extraction-party" className={`sw-eco-link sw-eco-link--party ${partyActive ? "sw-eco-link--active" : ""}`} aria-label="Extraction Party!" aria-current={partyActive ? "page" : undefined}>PARTY!</a>
         </nav>
       )}
 
