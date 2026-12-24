@@ -71,7 +71,7 @@ function feeParts(tx:HistoryTx,pays:boolean){const total=pays?bigint(tx.meta?.fe
  return{networkFee:total,baseFee:base,priorityFee:total-base,unsplitFee:0n};
 }
 function signedWallet(tx:HistoryTx,wallets:Set<string>){return tx.transaction.message.accountKeys.some((k,i)=>wallets.has(key(k))&&(typeof k==="string"?i<(tx.transaction.message.header?.numRequiredSignatures??tx.transaction.signatures.length):k.signer));}
-export function analyzeTx(tx:HistoryTx,wallets:Set<string>):TxAnalysis {
+export function analyzeTx(tx:HistoryTx,wallets:Set<string>,extraDecimals:ReadonlyMap<string,number>=new Map()):TxAnalysis {
  const meta=tx.meta, signature=tx.transaction.signatures[0],keys=tx.transaction.message.accountKeys.map(key), ix=instructionList(tx);
  const failed=!meta||meta.err!==null, signed=signedWallet(tx,wallets);
  const out:TxAnalysis={signature,slot:tx.slot,time:tx.blockTime,failed,...feeParts(tx,wallets.has(keys[0])),tip:0n,fees:[],programs:[],instructions:[],trade:null,deltas:[],unknownFee:false,ambiguous:false,alreadySaved:ix.some(i=>i.programId===LP_ZAP_PROGRAM_ID),replayLegs:[],ownedAccounts:[],spotImpactBps:[],spotShortfallBps:[]};
@@ -84,7 +84,7 @@ export function analyzeTx(tx:HistoryTx,wallets:Set<string>):TxAnalysis {
  const tokenAccounts=new Map<string,{mint:string;decimals:number;owner?:string}>();
  const ownerByIndex=new Map<number,string>();
  for(const b of balances){if(b.owner)ownerByIndex.set(b.accountIndex,b.owner);if(keys[b.accountIndex])tokenAccounts.set(keys[b.accountIndex],{mint:b.mint,decimals:b.uiTokenAmount.decimals,owner:b.owner});}
- const mintDec=new Map<string,number>([[SOL_MINT,9],[USDC_MINT,6]]);
+ const mintDec=new Map<string,number>([...extraDecimals,[SOL_MINT,9],[USDC_MINT,6]]);
  for(const b of balances){mintDec.set(b.mint,b.uiTokenAmount.decimals);}
  const owned=new Map<string,Delta>();
  for(const [list,sign] of [[meta.preTokenBalances??[],-1n],[meta.postTokenBalances??[],1n]] as const)for(const b of list){if(!wallets.has(b.owner??ownerByIndex.get(b.accountIndex)??""))continue;const amount=bigint(b.uiTokenAmount.amount);if(amount===null)continue;const old=owned.get(b.mint);owned.set(b.mint,{mint:b.mint,decimals:b.uiTokenAmount.decimals,amount:(old?.amount??0n)+sign*amount});}
@@ -239,21 +239,22 @@ export function summarize(txs:TxAnalysis[],bps=45):HistorySummary{
  s.rows=[...basis.values()].map(r=>({...r,unknownQty:r.unknownQty+(unknown.get(r.asset)??0)}));s.replay=[...replay.values()];s.monthly=[...daily.values()];return s;
 }
 
-export type ScanProgress={discovered:number;loaded:number;missing:number;pages:number;accounts:number;orderUnknown:number;done:boolean;reason?:string};
+export type ScanProgress={source:string;discovered:number;loaded:number;missing:number;pages:number;accounts:number;orderUnknown:number;done:boolean;reason?:string};
 type RpcResp<T>={id:number;result?:T;error?:{code:number;message:string}};
 type Sig={signature:string;slot:number;blockTime:number|null};
 export function validateHolosolEndpoint(endpoint:string){const u=new URL(endpoint);if(u.protocol!=="https:"||u.username||u.password||u.search||u.hash||!["holosol.xyz","rpc.holosol.xyz"].includes(u.hostname)||!(u.pathname==="/"||u.pathname==="/rpc"||/^\/s\/[A-Za-z0-9_-]{8,128}$/.test(u.pathname)))throw Error("Enter a Holosol HTTPS RPC URL or existing prepaid session URL.");return u.href;}
-export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:string;pageSize:number;batchSize:number;maxTransactions:number;signal:AbortSignal;onProgress:(p:ScanProgress)=>void;onPartial?:(txs:TxAnalysis[])=>void}):Promise<{transactions:TxAnalysis[];progress:ScanProgress}>{
- const rpc=validateHolosolEndpoint(opts.rpc);if(opts.wallets.some(w=>!isValidPubkey(w)))throw Error("Invalid Solana public address.");
+export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:string;pageSize:number;batchSize:number;maxTransactions:number;signal:AbortSignal;onProgress:(p:ScanProgress)=>void;onPartial?:(txs:TxAnalysis[])=>void;allowPublicFallback?:boolean;provider?:"holosol"|"public";authKind?:"prepaid"|"fleet"}):Promise<{transactions:TxAnalysis[];progress:ScanProgress}>{
+ const publicRpc=opts.provider==="public";
+ const rpc=publicRpc?"https://api.mainnet-beta.solana.com":validateHolosolEndpoint(opts.rpc);if(opts.wallets.some(w=>!isValidPubkey(w)))throw Error("Invalid Solana public address.");
  const wallets=new Set(opts.wallets);let id=1;
- const req=async(body:unknown):Promise<unknown>=>{const r=await fetch(rpc,{method:"POST",headers:{"content-type":"application/json",...(opts.apiKey?(opts.apiKey.startsWith("hs_")?{authorization:"Bearer "+opts.apiKey}:{"x-holosol-session":opts.apiKey}):{})},body:JSON.stringify(body),signal:opts.signal,referrerPolicy:"no-referrer",cache:"no-store"});
+ const req=async(body:unknown):Promise<unknown>=>{const r=await fetch(rpc,{method:"POST",headers:{"content-type":"application/json",...(!publicRpc&&opts.apiKey?(opts.authKind==="fleet"?{"x-holosol-fleet-token":opts.apiKey}:opts.apiKey.startsWith("hs_")?{authorization:"Bearer "+opts.apiKey}:{"x-holosol-session":opts.apiKey}):{})},body:JSON.stringify(body),signal:opts.signal,referrerPolicy:"no-referrer",cache:"no-store"});
  if(r.status===402)throw Error("Holosol credits required. Use an existing funded URL/key; no purchase was made.");if(!r.ok)throw Error("Holosol HTTP "+r.status);const v=await r.json();if(v?.error?.code===-32042)throw Error("Holosol credits required. No payment was initiated.");return v;};
  const call=async<T>(method:string,params:unknown[]):Promise<T>=>{const v=await req({jsonrpc:"2.0",id:id++,method,params}) as RpcResp<T>;if(v.error)throw Error("Holosol "+method+": "+"RPC code "+v.error.code);if(v.result===undefined)throw Error("Missing "+method+" result");return v.result;};
- const sigs=new Map<string,Sig>(), transactions:TxAnalysis[]=[];const progress:ScanProgress={discovered:0,loaded:0,missing:0,pages:0,accounts:0,orderUnknown:0,done:false};
+ const sigs=new Map<string,Sig>(), transactions:TxAnalysis[]=[];const progress:ScanProgress={source:publicRpc?"Solana public RPC (fallback)":"Holosol RPC",discovered:0,loaded:0,missing:0,pages:0,accounts:0,orderUnknown:0,done:false};
  const update=()=>opts.onProgress({...progress});
- const max=opts.maxTransactions;let historyEnded=true, accountDiscoveryFailed=false;
+ const max=opts.maxTransactions;const pageSize=publicRpc?Math.min(opts.pageSize,1000):opts.pageSize,batchSize=publicRpc?Math.min(opts.batchSize,5):opts.batchSize;let historyEnded=true, accountDiscoveryFailed=false;
  const scanAccounts=new Set(wallets), scanned=new Set<string>(), loaded=new Set<string>();
- const chainOrder=new Map<number,Map<string,number>>();
+ const chainOrder=new Map<number,Map<string,number>>();const mintDecimals=new Map<string,number>(),triedMints=new Set<string>();
  const order=()=>transactions.sort((a,b)=>a.slot-b.slot||((chainOrder.get(a.slot)?.get(a.signature)??0)-(chainOrder.get(b.slot)?.get(b.signature)??0)));
  try {
  // Current token accounts plus accounts discovered in historical transaction metadata (including closed
@@ -265,19 +266,32 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  while([...scanAccounts].some(a=>!scanned.has(a))&&!opts.signal.aborted){
   for(const w of scanAccounts){if(scanned.has(w))continue;let before:string|undefined;while(!opts.signal.aborted){
    if(max>0&&sigs.size>=max){historyEnded=false;break;}
-   const page=await call<Sig[]>("getSignaturesForAddress",[w,{limit:max>0?Math.min(opts.pageSize,max-sigs.size):opts.pageSize,commitment:"finalized",...(before?{before}:{})}]);
+   const page=await call<Sig[]>("getSignaturesForAddress",[w,{limit:max>0?Math.min(pageSize,max-sigs.size):pageSize,commitment:"finalized",...(before?{before}:{})}]);
    progress.pages++;for(const r of page)if(typeof r.signature==="string")sigs.set(r.signature,r);progress.discovered=sigs.size;update();
    if(page.length===0)break;
    const last=page.at(-1)?.signature;if(!last||before===last)throw Error("RPC pagination did not advance.");before=last;
   }scanned.add(w);progress.accounts=scanned.size;if(!historyEnded)break;}
   // Latest results first so partial coverage is immediately useful.
   const entries=[...sigs.values()].filter(s=>!loaded.has(s.signature)).sort((a,b)=>b.slot-a.slot);
-  for(let start=0;start<entries.length;start+=opts.batchSize){if(opts.signal.aborted)break;const chunk=entries.slice(start,start+opts.batchSize);
+  for(let start=0;start<entries.length;start+=batchSize){if(opts.signal.aborted)break;const chunk=entries.slice(start,start+batchSize);
    const calls=chunk.map(s=>({jsonrpc:"2.0",id:id++,method:"getTransaction",params:[s.signature,{encoding:"jsonParsed",commitment:"finalized",maxSupportedTransactionVersion:1}]}));
    const res=await req(calls.length===1?calls[0]:calls);const responses=(Array.isArray(res)?res:[res]) as RpcResp<HistoryTx|null>[];
    if(responses.some(r=>r.error?.code===-32042))throw Error("Holosol credits exhausted. No payment was initiated.");
    const byId=new Map(responses.map(r=>[r.id,r]));
-   for(const c of calls){const r=byId.get(c.id),sig=String(c.params[0]);loaded.add(sig);if(r?.result?.meta&&r.result.transaction?.signatures?.[0]===sig){const tx=analyzeTx(r.result,wallets);transactions.push(tx);for(const a of tx.ownedAccounts)if(isValidPubkey(a))scanAccounts.add(a);progress.loaded++;}else progress.missing++;}
+   // Hydrate only missing known token-mint decimals, using Holosol's any-size ordered
+   // getMultipleAccounts rather than a hardcoded Agave 100 limit.
+   const missingMints=new Set<string>();
+   for(const r of responses)if(r.result?.meta){
+    for(const b of [...(r.result.meta.preTokenBalances??[]),...(r.result.meta.postTokenBalances??[])])mintDecimals.set(b.mint,b.uiTokenAmount.decimals);
+    for(const i of instructionList(r.result)){const d=decodeInstruction(i);if(d)for(const [name,mint] of Object.entries(d.accounts))if(/mint/i.test(name)&&isValidPubkey(mint)&&!mintDecimals.has(mint)&&!triedMints.has(mint))missingMints.add(mint);}
+   }
+   const candidates=[...missingMints];const mintChunk=publicRpc?100:pageSize;
+   for(let i=0;i<candidates.length;i+=mintChunk){const mints=candidates.slice(i,i+mintChunk);mints.forEach(m=>triedMints.add(m));try{
+    const result=await call<{value:Array<{owner:string;data:[string,string]}|null>}>("getMultipleAccounts",[mints,{encoding:"base64",commitment:"finalized"}]);
+    if(result?.value?.length!==mints.length)continue;
+    result.value.forEach((a,j)=>{if(a&&(a.owner===TOKEN_PROGRAM_ID||a.owner===TOKEN_2022_PROGRAM_ID)){try{const d=decodeBase64(a.data[0]);if(d.length>=82&&d[45]===1)mintDecimals.set(mints[j],d[44]);}catch{}}});
+   }catch{/* Missing decimals stay unknown; exact fee quantities are never invented. */}}
+   for(const c of calls){const r=byId.get(c.id),sig=String(c.params[0]);loaded.add(sig);if(r?.result?.meta&&r.result.transaction?.signatures?.[0]===sig){const tx=analyzeTx(r.result,wallets,mintDecimals);transactions.push(tx);for(const a of tx.ownedAccounts)if(isValidPubkey(a))scanAccounts.add(a);progress.loaded++;}else progress.missing++;}
    update();opts.onPartial?.(order().slice());
   }
   if(!historyEnded)break;
@@ -295,6 +309,9 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  progress.done=!opts.signal.aborted&&historyEnded&&!accountDiscoveryFailed&&progress.missing===0&&progress.loaded===progress.discovered&&progress.orderUnknown===0;
  progress.reason=opts.signal.aborted?"Stopped":!historyEnded?"User-selected transaction budget reached":accountDiscoveryFailed?"Some token-account discovery unavailable":progress.missing?"Some transactions unavailable":progress.orderUnknown?"Some same-slot trades have unavailable ordering":undefined;
  }catch(e){progress.reason=opts.signal.aborted?"Stopped":e instanceof Error?e.message:"RPC failed";}
+ if(!publicRpc&&opts.allowPublicFallback&&!opts.apiKey&&new URL(rpc).pathname==="/rpc"&&!opts.signal.aborted&&progress.loaded===0&&progress.reason?.includes("credits required")){
+  return scanHistory({...opts,provider:"public",allowPublicFallback:false});
+ }
  update();return{transactions,progress};
 }
 export const quoteLabel=(mint:string)=>mint===SOL_MINT?"SOL":mint===USDC_MINT?"USDC":mint.slice(0,6)+"…"+mint.slice(-4);

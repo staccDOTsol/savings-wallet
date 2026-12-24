@@ -5,13 +5,13 @@ import "../../ui/styles/extraction.css";
 const number=(n:number)=>new Intl.NumberFormat("en-US",{maximumSignificantDigits:7}).format(n);
 const units=(v:bigint,d:number)=>{const sign=v<0n?"-":"";const n=v<0n?-v:v;const scale=10n**BigInt(d);return sign+n/scale+(d?"."+String(n%scale).padStart(d,"0").replace(/0+$/,""):"").replace(/\.$/,"");};
 const date=(t:number|null)=>t===null?"Unknown date":new Date(t*1000).toISOString().slice(0,10);
-const initial:ScanProgress={discovered:0,loaded:0,missing:0,pages:0,accounts:0,orderUnknown:0,done:false};
+const initial:ScanProgress={source:"Holosol RPC",discovered:0,loaded:0,missing:0,pages:0,accounts:0,orderUnknown:0,done:false};
 type Metric={key:string;label:string;value:string;quote:string;caption:string};
 function getPublicWallets(){try{return (new URL(location.href).searchParams.get("wallet")??"").split(",").filter(isValidPubkey).join(", ");}catch{return"";}}
 function safeDownload(name:string,body:string,type:string){const a=document.createElement("a");const url=URL.createObjectURL(new Blob([body],{type}));a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 export default function ExtractionParty({wallets:activeWallets,onBack}:{wallets:string[];onBack:()=>void}){
  const [walletInput,setWalletInput]=useState(getPublicWallets()||activeWallets.filter(Boolean).join(", "));
- const [rpc,setRpc]=useState("https://holosol.xyz/rpc"),[apiKey,setApiKey]=useState("");
+ const [rpc,setRpc]=useState("https://holosol.xyz/rpc"),[apiKey,setApiKey]=useState("");const [fallback,setFallback]=useState(true),[authKind,setAuthKind]=useState<"prepaid"|"fleet">("prepaid");
  const [limit,setLimit]=useState(10000),[page,setPage]=useState(10000),[batch,setBatch]=useState(128),[bps,setBps]=useState(45);
  const [txs,setTxs]=useState<TxAnalysis[]>([]),[progress,setProgress]=useState(initial),[busy,setBusy]=useState(false),[started,setStarted]=useState(false);
  const [error,setError]=useState(""),[copy,setCopy]=useState(""),[shareWallets,setShareWallets]=useState<string[]>([]);
@@ -41,7 +41,7 @@ export default function ExtractionParty({wallets:activeWallets,onBack}:{wallets:
   if(!addrs.length||addrs.some(a=>!isValidPubkey(a))){setError("Enter valid Solana public addresses (EOA/SWIG).");return;}
   if(!Number.isSafeInteger(page)||page<1||!Number.isSafeInteger(batch)||batch<1||!Number.isSafeInteger(limit)||limit<0){setError("Enter positive integer page/batch sizes and a nonnegative transaction budget.");return;}
   setBusy(true);setStarted(true);setShareWallets(addrs);setTxs([]);setProgress(initial);const c=new AbortController();ctl.current=c;
-  try {const result=await scanHistory({wallets:addrs,rpc,apiKey:apiKey.trim()||undefined,pageSize:page,batchSize:batch,maxTransactions:limit,signal:c.signal,onProgress:setProgress,onPartial:setTxs});setTxs(result.transactions);setProgress(result.progress);}
+  try {const result=await scanHistory({wallets:addrs,rpc,apiKey:apiKey.trim()||undefined,allowPublicFallback:fallback,authKind,pageSize:page,batchSize:batch,maxTransactions:limit,signal:c.signal,onProgress:setProgress,onPartial:setTxs});setTxs(result.transactions);setProgress(result.progress);}
   catch(e){setError(e instanceof Error?e.message:"History scan failed");}
   finally{ctl.current=null;setBusy(false);}
  }
@@ -59,17 +59,19 @@ export default function ExtractionParty({wallets:activeWallets,onBack}:{wallets:
    <details className="ep-details"><summary>RPC + history controls</summary>
     <label>Holosol RPC (existing prepaid URL supported)<input value={rpc} type={rpc.includes("/s/")?"password":"url"} onChange={e=>setRpc(e.target.value)} disabled={busy}/></label>
     <label>Existing prepaid API key or session token (optional)<input type="password" value={apiKey} autoComplete="off" onChange={e=>setApiKey(e.target.value)} disabled={busy}/></label>
+    <label>Credential kind<select value={authKind} disabled={busy} onChange={e=>setAuthKind(e.target.value==="fleet"?"fleet":"prepaid")}><option value="prepaid">Prepaid session or API key</option><option value="fleet">Existing owned-fleet token</option></select></label>
+    <label><span><input type="checkbox" checked={fallback} disabled={busy} onChange={e=>setFallback(e.target.checked)}/> Free public Solana RPC fallback if anonymous Holosol is unfunded (smaller provider limits; no hidden payment)</span></label>
     <div className="ep-grid ep-three">
      <label>Signature page<input type="number" min={1} value={page} onChange={e=>setPage(Number(e.target.value))} disabled={busy}/></label>
      <label>RPC batch<input type="number" min={1} value={batch} onChange={e=>setBatch(Number(e.target.value))} disabled={busy}/></label>
      <label>Tx budget (0 = all)<input type="number" min={0} value={limit} onChange={e=>setLimit(Number(e.target.value))} disabled={busy}/></label>
     </div>
-    <p>Holosol documents any-size pages and batches, archival overflow and metering. A funded read session consumes existing credits; no payments are initiated. Credentials stay in browser memory, never in share URLs. <a href="https://holosol.xyz/docs" target="_blank" rel="noreferrer">RPC docs ↗</a></p>
+    <p>Holosol documents any-size signature pages, JSON-RPC batches, and ordered getMultipleAccounts auto-chunking. Public fallback limits are smaller (1,000 signatures and bounded requests). A funded read session consumes existing credits; no payments are initiated. Credentials stay in browser memory, never in share URLs. <a href="https://holosol.xyz/docs" target="_blank" rel="noreferrer">RPC docs ↗</a></p>
    </details>
    <div className="ep-action"><button type="submit" className="ep-go" disabled={busy}>{busy?"Digging receipts…":"SHOW ME THE DAMAGE ↗"}</button>{busy&&<button type="button" className="ep-small" onClick={()=>ctl.current?.abort()}>Stop</button>}</div>
    {error&&<p role="alert" className="ep-warn">{error}</p>}
   </form>
-  {started&&<div className="ep-coverage" aria-live="polite"><div><span>{progress.loaded.toLocaleString()}</span> / {progress.discovered.toLocaleString()} fetched</div><div>{progress.accounts} accounts · {progress.pages} pages · {progress.missing} missing · {priced} priced</div><progress max={Math.max(progress.discovered,1)} value={progress.loaded}/><div>{busy?"Live partial receipts; P&L finalizes after chain ordering.":progress.done?"Reachable history exhausted":"PARTIAL · "+(progress.reason??"Incomplete coverage")} {oldest&&" · "+oldest+" → "+latest}</div><p>Known current/historical token accounts are followed; orphaned closed accounts may remain undiscoverable.</p></div>}
+  {started&&<div className="ep-coverage" aria-live="polite"><div><span>{progress.loaded.toLocaleString()}</span> / {progress.discovered.toLocaleString()} fetched</div><div>Source: {progress.source} · {progress.accounts} accounts · {progress.pages} pages · {progress.missing} missing · {priced} priced</div><progress max={Math.max(progress.discovered,1)} value={progress.loaded}/><div>{busy?"Live partial receipts; P&L finalizes after chain ordering.":progress.done?"Reachable history exhausted":"PARTIAL · "+(progress.reason??"Incomplete coverage")} {oldest&&" · "+oldest+" → "+latest}</div><p>Known current/historical token accounts are followed; orphaned closed accounts may remain undiscoverable.</p></div>}
   {started&&progress.loaded>0&&<>
   <article className="ep-panel"><div className="ep-kicker">01 // WHO ATE THE MONEY?</div><h2>The extraction invoice</h2><div className="ep-insum"><div className="ep-tiny">INSUM · EVIDENCED FLOOR</div>{feeByCurrency.map(f=><strong key={f.mint}>{units(f.amount,f.decimals)} <small>{quoteLabel(f.mint)}</small></strong>)}</div>
    <div className="ep-grid ep-two"><div className="ep-metric"><span>Base network fee</span><b>{n(stats.base)}</b><small>5,000/signature rule where reconcilable; not all validator revenue.</small></div><div className="ep-metric"><span>Priority fees</span><b>{n(stats.priority)}</b><small>Extra fee above reconcilable base.</small></div><div className="ep-metric"><span>Unsplit network fee</span><b>{n(stats.unsplit)}</b><small>Charged, not classified as base/priority.</small></div><div className="ep-metric"><span>Observable Jito tips</span><b>{n(stats.tips)}</b><small>Successful explicit transfers to documented tip accounts. Not proven attack losses.</small></div></div>
@@ -88,7 +90,7 @@ export default function ExtractionParty({wallets:activeWallets,onBack}:{wallets:
   <article className="ep-panel"><div className="ep-kicker">04 // PUBLIC RECEIPTS</div><h2>Send the receipts</h2><p>Share public wallet-address snapshots. Metrics are computed in your browser from the fetched sample; every public link discloses scope, and recipients can rerun the analysis. No automated posting.</p>
    <div className="ep-share-grid">{cards.map((m,i)=><div className="ep-share" key={m.key+m.quote+i}><span>{m.label}</span><strong>{m.value} <small>{m.quote}</small></strong><small>{m.caption}</small><button type="button" disabled={busy} className="ep-small" onClick={()=>void share(m)}>{copy===m.key?"COPIED ✓":"COPY SHARE LINK"}</button><a href={busy?"#":urlFor(m).href} target="_blank" rel="noreferrer">Open OG card ↗</a></div>)}</div>
    <button type="button" disabled={busy} className="ep-small" onClick={()=>void share()}>{copy==="wallet"?"COPIED ✓":"COPY PUBLIC WALLET LINK"}</button>
-   <button type="button" className="ep-small" onClick={()=>safeDownload("extraction-party-onchain-receipts.json",JSON.stringify({source:"Holosol RPC",wallets:shareWallets,coverage:progress,transactions:txs,summary:stats},(_,v)=>typeof v==="bigint"?v.toString():v,2),"application/json")}>EXPORT RECEIPTS ↓</button>
+   <button type="button" className="ep-small" onClick={()=>safeDownload("extraction-party-onchain-receipts.json",JSON.stringify({source:progress.source,wallets:shareWallets,coverage:progress,transactions:txs,summary:stats},(_,v)=>typeof v==="bigint"?v.toString():v,2),"application/json")}>EXPORT RECEIPTS ↓</button>
    <button type="button" className="ep-small" onClick={()=>setShowRows(!showRows)}>{showRows?"Hide":"Show"} transaction receipts</button>
    {showRows&&<div className="ep-ledger">{txs.slice(0,100).map(t=><div key={t.signature}><a href={"https://solscan.io/tx/"+t.signature} target="_blank" rel="noreferrer">{date(t.time)} · {t.signature.slice(0,8)}…</a><span>{n(t.networkFee)} network · {t.instructions.join(", ")||"unclassified"}</span></div>)}<small>First 100 displayed; JSON includes all loaded receipts.</small></div>}
   </article>
