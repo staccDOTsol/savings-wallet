@@ -1,0 +1,18 @@
+{
+  "baselineVersion": "9cbd6bed-39a7-4234-8d35-1e134c55af20",
+  "sourceCommit": "0d2fcce79df1bd7df67db5cf9e5bd95aedce7d08",
+  "assets": {
+    "/assets/index-DjI8YxoR.js": {
+      "sha256": "2d407e8a6345de510aeeea77d70020df521a957cd4f231f90b1f10b7ef4a8577",
+      "size": 903273
+    },
+    "/assets/index-B_Udob-b.css": {
+      "sha256": "90658e9910f29ddc84caf8f3fce849fa1a5031b4fb28ed36509ecc0567dc503e",
+      "size": 23479
+    },
+    "/": {
+      "sha256": "887cab412299d93323ec86eb91e1e7867cae818b6a5c9b779f660a1a48669706",
+      "size": 1893
+    }
+  }
+}
