@@ -1,6 +1,25 @@
-import { useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { CheckGlyph, CopyGlyph, DownloadGlyph } from "./Icons.tsx";
-import stores from "../../../public/extension-stores.json";
+import bundledStores from "../../../public/extension-stores.json";
+
+type StoresManifest = typeof bundledStores;
+function manifestVersion(v: string): number {
+  const parts = /^([0-9]+)\.([0-9]+)\.([0-9]+)$/.exec(v);
+  return parts ? Number(parts[1]) * 1e6 + Number(parts[2]) * 1000 + Number(parts[3]) : -1;
+}
+function validManifest(candidate: unknown): candidate is StoresManifest {
+  if (!candidate || typeof candidate !== "object") return false;
+  const d = candidate as StoresManifest;
+  const v = d.version;
+  if (typeof v !== "string" || manifestVersion(v) < manifestVersion(bundledStores.version) || d.signed !== false) return false;
+  const base = `/releases/${v}/`;
+  const asset = (path: unknown, filename: string) => path === base + filename;
+  const browser = (x: StoresManifest["chrome"], file: string) => x && typeof x.label === "string" && typeof x.status === "string" && typeof x.sizeLabel === "string" && asset(x.zipUrl,file);
+  return d.releaseUrl === `https://github.com/staccDOTsol/savings-wallet/releases/tag/v${v}` &&
+    browser(d.chrome,"swig-lping-wallet-chrome-brave-mv3.zip") && browser(d.firefox,"swig-lping-wallet-firefox-mv3.zip") &&
+    asset(d.sourceZipUrl,"swig-lping-wallet-source.zip") && asset(d.checksumsUrl,"SHA256SUMS") &&
+    typeof d.sourceSizeLabel === "string";
+}
 
 type BrowserTarget = "chromium" | "firefox";
 
@@ -39,6 +58,15 @@ function CopyChip({ value }: { value: string }) {
 }
 
 export function ExtensionCard({ ready }: { ready: boolean }) {
+  const [stores, setStores] = useState<StoresManifest>(bundledStores);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/extension-stores.json", { cache: "no-store", signal: controller.signal })
+      .then(r => { if (!r.ok) throw new Error("Manifest unavailable"); return r.json(); })
+      .then(d => { if (validManifest(d)) setStores(d); })
+      .catch(() => {}); // bundled manifest is the last verified release; never downgrade
+    return () => controller.abort();
+  }, []);
   const [target, setTarget] = useState<BrowserTarget>(() =>
     /Firefox\//i.test(navigator.userAgent) ? "firefox" : "chromium",
   );

@@ -1050,7 +1050,7 @@ export default {
         return withHeaders(asset, {
           ...CORS_HEADERS,
           "content-type": "application/json; charset=utf-8",
-          "cache-control": "public, max-age=60",
+          "cache-control": "no-store, must-revalidate",
         });
       }
       return jsonResponse({ ok: false, error: "extension-stores.json not found" }, 404);
