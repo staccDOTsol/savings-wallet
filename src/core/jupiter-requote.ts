@@ -47,7 +47,7 @@ export async function parseIntent(ix:TransactionInstruction,wallet:string,conn:C
     if(r.extraDst>=0) guard([JUP6,k(r.dst)].includes(k(r.extraDst)),'third-party destination override');
     const off=r.off<0?d.length+r.off:r.off;guard(off>=8&&d.length>=off+18,'truncated route');
     inputAmount=d.readBigUInt64LE(off);out=d.readBigUInt64LE(off+8);slippageBps=d.readUInt16LE(off+16);
-    kind=ix.keys.some(x=>x.pubkey.toBase58()===ATTEST&&x.isSigner)?'attested AMM':'AMM';guard(!original||kind==='attested AMM','no attestation to replace');
+    kind=(ATTESTED_DISCS.has(discriminator)&&ix.keys.some(x=>x.pubkey.toBase58()===ATTEST)||ix.keys.some(x=>x.pubkey.toBase58()===ATTEST&&x.isSigner))?'attested AMM':'AMM';guard(!original||kind==='attested AMM','no attestation to replace');
   }
   guard(inputMint!==outputMint&&inputAmount>0n&&out>0n&&slippageBps<=1000,'invalid amount or slippage above 10%');
   return {kind,inputMint,outputMint,inputAmount:inputAmount.toString(),oldOutput:out.toString(),oldMin:(out*BigInt(10000-slippageBps)/10000n).toString(),slippageBps,taker:wallet};
