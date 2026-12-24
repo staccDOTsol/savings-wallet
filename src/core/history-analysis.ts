@@ -318,41 +318,22 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
 
    progress.missing=sigs.size-loaded.size;update();opts.onPartial?.(order().slice());
  };
- const streamReceipts=async(entries:Sig[])=>{
-  const calls:ReceiptCall[]=entries.map(x=>({jsonrpc:"2.0",id:id++,method:"getTransaction",params:[x.signature,{encoding:"jsonParsed",commitment:"finalized",maxSupportedTransactionVersion:1}]}));
-  const byId=new Map(calls.map(c=>[c.id,c])),seen=new Set<number>();
-  const r=await fetch("/api/extraction-holosol-stream",{method:"POST",headers:{"content-type":"application/json","accept":"application/x-ndjson"},body:JSON.stringify(calls),signal:opts.signal,referrerPolicy:"no-referrer",cache:"no-store",redirect:"error"});
-  if(!r.ok||!r.body||!r.headers.get("content-type")?.includes("ndjson"))return false;
-  const reader=r.body.getReader(),decoder=new TextDecoder();let partial="",lastFlush=performance.now();let pending:RpcResp<HistoryTx|null>[]=[];
-  const flush=async()=>{if(!pending.length)return;const batch=pending;pending=[];await consumeReceipts(batch.map(x=>byId.get(x.id)!),batch);lastFlush=performance.now();};
-  const line=async(text:string)=>{
-   if(!text.trim())return;let row:RpcResp<HistoryTx|null>;try{row=JSON.parse(text);}catch{return;}
-   if(!byId.has(row.id)||seen.has(row.id))return;
-   seen.add(row.id);pending.push(row);
-   // UI cadence only, not RPC batching. Publish progressive real receipts.
-   if(performance.now()-lastFlush>=160)await flush();
-  };
-  try{for(;;){const q=await reader.read();if(q.done)break;partial+=decoder.decode(q.value,{stream:true});let newline:number;while((newline=partial.indexOf("\n"))>=0){const text=partial.slice(0,newline);partial=partial.slice(newline+1);await line(text);}}
-   partial+=decoder.decode();if(partial.trim())await line(partial);await flush();
-  }catch(e){if(opts.signal.aborted)throw e;await flush();return false;}finally{reader.releaseLock();}
-  return seen.size===calls.length;
- };
  const fetchEntries=async(entries:Sig[])=>{
   if(!entries.length)return;
-  if(ownedRpc&&entries.length>Math.floor((1000-1)/2)){
-   for(let i=0;i<entries.length;i+=batchSize){
-    const requested=entries.slice(i,i+batchSize).filter(x=>!loaded.has(x.signature));
-    if(requested.length&&!opts.signal.aborted)await streamReceipts(requested);
-   }
-   entries=entries.filter(x=>!loaded.has(x.signature));
-   if(!entries.length||opts.signal.aborted)return;
-  }
+  // The upstream large JSON array is buffered before it becomes readable,
+  // so one 10k stream can show no results for a long time. Use parallel
+  // receipt-cache requests here; the unlimited history cursor loop remains.
   type Work={calls:{jsonrpc:string;id:number;method:string;params:unknown[]}[];responses:RpcResp<HistoryTx|null>[];epoch:number;elapsed:number;failure?:string;key:number};
   // Fallback per-receipt cache does two Cache API operations per item.
   // Cloudflare Workers Paid permits 1000 shared cache/subrequest calls per
   // invocation. Leave the upstream read itself room; this is transport-only.
   const fallbackBatch=ownedRpc?Math.min(batchSize,Math.floor((1000-1)/2)):batchSize;
-  const chunks=Array.from({length:Math.ceil(entries.length/fallbackBatch)},(_,i)=>entries.slice(i*fallbackBatch,(i+1)*fallbackBatch));
+  // Prioritize the first useful receipts using the previously measured 128
+  // receipt latency window, then use the physical Cache API envelope.
+  // This is a first-paint scheduling choice, never a history or provider cap.
+  const firstSize=ownedRpc?Math.min(fallbackBatch,128):fallbackBatch;
+  const chunks=[entries.slice(0,firstSize)];
+  for(let i=firstSize;i<entries.length;i+=fallbackBatch)chunks.push(entries.slice(i,i+fallbackBatch));
   // Measured four-way cold test: 512/512 in 15.12s vs 128 in 12s.
   // Grow a read window on clean replies, reduce on actual upstream/Worker throttling.
   // The upper window derives from the server's 8,000 work-unit peer envelope
