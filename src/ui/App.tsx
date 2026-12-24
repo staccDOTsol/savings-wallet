@@ -307,6 +307,8 @@ export function App({ mode }: AppProps) {
   const [extLocked, setExtLocked] = useState(false);
   const [extSignerMode, setExtSignerMode] = useState<"swig" | "eoa">("eoa");
   const [extSwigWallet, setExtSwigWallet] = useState<string | null>(null);
+  const [extFeePayer, setExtFeePayer] = useState<string | null>(null);
+  const [extFeePayerOptions, setExtFeePayerOptions] = useState<Array<{pubkey: string; label: string}>>([]);
   const [caLinksEnabled, setCaLinksEnabled] = useState(false);
   const [caLinksBusy, setCaLinksBusy] = useState(false);
   const [caLinksError, setCaLinksError] = useState("");
@@ -550,6 +552,8 @@ export function App({ mode }: AppProps) {
           if (typeof st.unlocked === "boolean") setExtLocked(!st.unlocked);
           if (st.signerMode === "swig" || st.signerMode === "eoa") setExtSignerMode(st.signerMode);
           setExtSwigWallet(st.swigWalletAddress ?? null);
+          setExtFeePayer(st.activePubkey ?? null);
+          setExtFeePayerOptions(st.feePayerOptions ?? []);
         }
       });
       void sendPopupMsg<({ ok?: boolean; approval?: PendingApproval | null } & Partial<PendingApproval>)>({
@@ -1355,6 +1359,7 @@ export function App({ mode }: AppProps) {
     registerDomainQuote?: AllDomainsQuote | null;
     autoSave?: boolean;
     autoSaveInBps?: number;
+    feePayerPubkey?: string;
   }) => {
     if (!approval) return;
     setApprovalBusy(true);
@@ -1371,6 +1376,8 @@ export function App({ mode }: AppProps) {
             throw new Error(st?.error ?? "Incorrect vault password");
           }
           setExtLocked(false);
+          setExtFeePayer(st.activePubkey ?? null);
+          setExtFeePayerOptions(st.feePayerOptions ?? []);
           if (st.activePubkey) buyerPk = st.activePubkey;
         }
         const resp = await sendPopupMsg<{
@@ -1394,6 +1401,7 @@ export function App({ mode }: AppProps) {
           ...(opts?.enableOriginAutoApprove ? { enableAutoApprove: true } : {}),
           ...(typeof opts?.autoSave === "boolean" ? { autoSave: opts.autoSave } : {}),
           ...(typeof opts?.autoSaveInBps === "number" ? { autoSaveInBps: opts.autoSaveInBps } : {}),
+          ...(opts?.feePayerPubkey ? { feePayerPubkey: opts.feePayerPubkey } : {}),
         });
         if (!resp?.ok) {
           if (resp?.locked) setExtLocked(true);
@@ -1657,6 +1665,8 @@ export function App({ mode }: AppProps) {
                   extSignerMode === "swig" &&
                   approval.kind !== "signMessage",
               )}
+              feePayerAddress={extFeePayer}
+              feePayerOptions={extFeePayerOptions}
               confirmedTx={confirmedTx}
               originAutoApproved={autoApproveHook.isOriginAllowed(approval.origin)}
               onToggleAutoSave={(next) => {

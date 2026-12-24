@@ -99,6 +99,7 @@ export type PopupMessage =
       autoApproveMaxLamports?: string;
       autoSave?: boolean;
       autoSaveInBps?: number;
+      feePayerPubkey?: string;
     }
   | { type: "swig:setAutoLock"; minutes: number }
   | {
@@ -129,6 +130,7 @@ export interface PopupBackgroundState {
   hasVault: boolean;
   unlocked: boolean;
   activePubkey: string | null;
+  feePayerOptions?: Array<{ pubkey: string; label: string }>;
   activeSwigAddress: string | null;
   pendingCount: number;
   pendingApprovals: PendingApproval[];

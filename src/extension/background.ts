@@ -35,7 +35,8 @@ import {
 } from "../core/tx-engine.ts";
 import { validateAppSessionRequest } from "../core/app-scopes.ts";
 import { buildSwigSignTx } from "../core/swig.ts";
-import { PublicKey, TransactionInstruction, VersionedTransaction, type Keypair } from "@solana/web3.js";
+import { checkAdditionalPayer, estimatedSwigFee, verifySwigFeePayer } from "../core/swig-fee-payer.ts";
+import { Connection, PublicKey, TransactionInstruction, VersionedTransaction, type Keypair } from "@solana/web3.js";
 import { LP_ZAP_PROGRAM_ID, SOL_MINT, SWIG_PROGRAM_ID } from "../core/codec.ts";
 import { compileUnsignedTransactionV1, parseTransactionV1, V1_MAX_TX_BYTES, V1_VERSION_PREFIX, type V1Config } from "../core/txv1.ts";
 import { buildSwigAutoSaveAppendIxs, inferGrossWsolFromInnerIxs } from "../core/swig-autosave.ts";
@@ -562,6 +563,7 @@ async function maybeWrapWithSwigSignV2(
   payerPubkey: string,
   rpcUrl: string,
   autoSaveOpts?: { enabled: boolean; inBps: number; origin?: string },
+  outerPayerPubkey: string = payerPubkey,
 ): Promise<SwigWrapResult> {
   const sm = await loadSignerMode();
   if (sm.mode !== "swig" || !sm.swigAddress || !sm.swigWalletAddress) {
@@ -673,6 +675,22 @@ async function maybeWrapWithSwigSignV2(
     return { wireBytes: rawWire, wrappedInSwig: false, extraSigners: [] };
   }
 
+  try { checkAdditionalPayer(decodeTxSummary(rawWire), payerPubkey, outerPayerPubkey); }
+  catch (e) { throw new RetryableApprovalError(e instanceof Error ? e.message : "Invalid additional fee payer"); }
+
+  async function validateWrapped(wire: Uint8Array, sim: Awaited<ReturnType<typeof simulateTx>>) {
+    const decoded = decodeTxSummary(wire);
+    try { verifySwigFeePayer(decoded, payerPubkey, outerPayerPubkey, sim); }
+    catch (e) { throw new RetryableApprovalError(e instanceof Error ? e.message : "Invalid fee payer"); }
+    if (!sim.ok && /InsufficientFundsForFee/i.test(sim.err ?? "")) {
+      const conn = new Connection(rpcUrl, "confirmed");
+      const info = await conn.getAccountInfo(new PublicKey(outerPayerPubkey), "confirmed").catch(() => null);
+      throw new RetryableApprovalError(
+        `InsufficientFundsForFee: fee payer ${outerPayerPubkey} has ${info?.lamports ?? "unknown"} lamports; estimated network fee ${estimatedSwigFee(decoded)} lamports. Fund this signing account or explicitly select another vault fee payer. Swig mode unchanged.`,
+      );
+    }
+  }
+
   const alreadyLpZap = innerIxs.some((ix) => ix.programId.toBase58() === LP_ZAP_PROGRAM_ID);
   const isLpingOrigin = Boolean(autoSaveOpts?.origin && /\.?lping\.fun$/i.test(new URL(autoSaveOpts.origin).hostname));
   let autoSaveFallback: string | undefined;
@@ -690,7 +708,7 @@ async function maybeWrapWithSwigSignV2(
       if (append) {
         const combined = await buildSwigSignTx({
           swigAddress: sm.swigAddress,
-          payer: payerPubkey,
+          payer: outerPayerPubkey,
           roleId: sm.roleId ?? 0,
           innerInstructions: [...innerIxs, ...append.instructions],
           rpcUrl,
@@ -703,6 +721,7 @@ async function maybeWrapWithSwigSignV2(
         });
         if (combined.wireBytes.length <= V1_MAX_TX_BYTES) {
           const simC = await simulateTx(combined.wireBytes, { rpcUrl, swigAddress: sm.swigAddress });
+          await validateWrapped(combined.wireBytes, simC);
           if (simC.ok) {
             return {
               wireBytes: combined.wireBytes,
@@ -725,7 +744,7 @@ async function maybeWrapWithSwigSignV2(
 
   const wrapped = await buildSwigSignTx({
     swigAddress: sm.swigAddress,
-    payer: payerPubkey,
+    payer: outerPayerPubkey,
     roleId: sm.roleId ?? 0,
     innerInstructions: innerIxs,
     rpcUrl,
@@ -733,6 +752,7 @@ async function maybeWrapWithSwigSignV2(
     v1Config,
   });
   const sim = await simulateTx(wrapped.wireBytes, { rpcUrl, swigAddress: sm.swigAddress });
+  await validateWrapped(wrapped.wireBytes, sim);
   if (!sim.ok) {
     throw new RetryableApprovalError(`Swig signV2 sim failed: ${sim.err ?? "unknown error"}`);
   }
@@ -841,6 +861,7 @@ async function verifySelection(approval: PendingApproval): Promise<void> {
 async function executeApprovedAction(
   approval: PendingApproval,
   autoSaveOpts?: { enabled: boolean; inBps: number },
+  approvedFeePayer?: string,
 ): Promise<unknown> {
   const cfg = await loadWalletConfig(vaultStorage);
   await ensureSessionRestored();
@@ -875,6 +896,26 @@ async function executeApprovedAction(
   await verifySelection(approval);
   if (active.pubkey !== approval.expectedPayer) throw new Error(RECONNECT);
   const keypair = vault.getActiveKeypair();
+  const feePayerPubkey = approvedFeePayer || active.pubkey;
+  const alternatePayer = feePayerPubkey !== active.pubkey;
+  if (alternatePayer && (signerMode.mode !== "swig" || approval.kind === "signMessage" ||
+      approval.kind === "signAllTransactions" || (approval.txsBase64?.length ?? 0) !== 1)) {
+    throw new RetryableApprovalError("An additional fee payer is available only for a single Swig transaction.");
+  }
+  if (alternatePayer && !vault.listPublicAccounts().some(a => a.kind === "keypair" && a.pubkey === feePayerPubkey)) {
+    throw new RetryableApprovalError("Select a signing account in this vault as fee payer.");
+  }
+  async function signApprovedWrapped(wrapped: SwigWrapResult): Promise<Uint8Array> {
+    if (alternatePayer && !wrapped.wrappedInSwig) throw new RetryableApprovalError("Additional payer cannot sign an unwrapped transaction.");
+    await verifySelection(approval);
+    let signed = await signWireTransaction(wrapped.wireBytes, keypair);
+    if (alternatePayer) {
+      const feeKeypair = vault.getFeePayerKeypair(feePayerPubkey);
+      signed = await signWireTransaction(signed, feeKeypair);
+    }
+    for (const signer of wrapped.extraSigners) signed = await signWireTransaction(signed, signer);
+    return signed;
+  }
 
   if (approval.kind === "signMessage") {
     const msg = decodeBase64(approval.messageBase64 ?? "");
@@ -896,10 +937,8 @@ async function executeApprovedAction(
         enabled: autoSaveOpts?.enabled ?? true,
         inBps: autoSaveOpts?.inBps ?? 45,
         origin: approval.origin,
-      });
-      await verifySelection(approval);
-      let s = await signWireTransaction(wrapped.wireBytes, keypair);
-      for (const es of wrapped.extraSigners) s = await signWireTransaction(s, es);
+      }, feePayerPubkey);
+      const s = await signApprovedWrapped(wrapped);
       if (wrapped.wrappedInSwig) {
         if (txs.length > 1) {
           throw new RetryableApprovalError(
@@ -933,10 +972,8 @@ async function executeApprovedAction(
       enabled: autoSaveOpts?.enabled ?? true,
       inBps: autoSaveOpts?.inBps ?? 45,
       origin: approval.origin,
-    });
-    await verifySelection(approval);
-    let signed = await signWireTransaction(wrapped.wireBytes, keypair);
-    for (const es of wrapped.extraSigners) signed = await signWireTransaction(signed, es);
+    }, feePayerPubkey);
+    const signed = await signApprovedWrapped(wrapped);
     await verifySelection(approval);
     const sent = await sendAndConfirmWire(signed, cfg.rpcUrl);
     return {
@@ -1121,6 +1158,7 @@ async function getBackgroundState(): Promise<PopupBackgroundState> {
     hasVault,
     unlocked: vault.isUnlocked,
     activePubkey: vault.isUnlocked ? vault.getActiveAccount().pubkey : preview?.activePubkey ?? null,
+    feePayerOptions: vault.isUnlocked ? vault.listPublicAccounts().filter(a => a.kind === "keypair").map(a => ({pubkey: a.pubkey, label: a.label})) : [],
     activeSwigAddress: vault.isUnlocked ? vault.getActiveAccount().swigAddress ?? null : null,
     pendingCount: pendingApprovals.size,
     pendingApprovals: Array.from(pendingApprovals.values()).map((e) => e.approval),
@@ -1370,7 +1408,7 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
       entry.inFlight = true;
       try {
         if (entry.approval.expectedAccount) await verifySelection(entry.approval);
-        if (msg.enableAutoApprove && entry.approval.origin) {
+        if (msg.enableAutoApprove && !msg.feePayerPubkey && entry.approval.origin) {
           const cfg = await loadWalletConfig(vaultStorage);
           cfg.autoApproveOrigins[entry.approval.origin] = {
             enabled: true,
@@ -1382,7 +1420,7 @@ async function handlePopupMessage(msg: PopupMessage): Promise<unknown> {
         const result = await executeApprovedAction(entry.approval, {
           enabled: msg.autoSave ?? true,
           inBps: typeof msg.autoSaveInBps === "number" ? msg.autoSaveInBps : 45,
-        });
+        }, msg.feePayerPubkey);
         pendingApprovals.delete(msg.id);
         markApprovalResolved(msg.id);
         const rObj = result as { directBroadcast?: boolean; signature?: string; solscanUrl?: string } | null;
@@ -1472,8 +1510,10 @@ extApi.runtime.onMessage.addListener((message: unknown, sender: chrome.runtime.M
   }
 
   if (typeof m?.type === "string" && m.type.startsWith("swig:") && m.type !== "swig:bridge") {
-    if (m.type === "swig:setCaLinks" && !sender.url?.startsWith(extApi.runtime.getURL(""))) {
-      sendResponse({ ok: false, error: "Change page lookups in Savings Wallet" });
+    const popupOnly = m.type === "swig:setCaLinks" || m.type === "swig:getState" ||
+      m.type === "swig:resolveApproval" || m.type === "swig:getApproval" || m.type === "swig:unlock";
+    if (popupOnly && !sender.url?.startsWith(extApi.runtime.getURL(""))) {
+      sendResponse({ ok: false, error: "This wallet action is available only in Savings Wallet" });
       return true;
     }
     void handlePopupMessage(m as PopupMessage)

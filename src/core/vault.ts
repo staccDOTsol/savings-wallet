@@ -396,11 +396,16 @@ export class EncryptedVault {
   }
 
   getActiveKeypair(): Keypair {
-    const acct = this.getActiveAccount();
-    if (acct.kind !== "keypair" || !acct.secretKeyB58) {
-      throw new Error("Active account is watch-only and cannot sign");
-    }
-    return Keypair.fromSecretKey(decodeBase58(acct.secretKeyB58, 64));
+    return this.getFeePayerKeypair(this.getActiveAccount().pubkey);
+  }
+
+  /** Local signing only. Never changes the active account or exposes secrets to a popup. */
+  getFeePayerKeypair(pubkey: string): Keypair {
+    const acct = this.getUnlockedPayload().accounts.find((a) => a.pubkey === pubkey && a.kind === "keypair");
+    if (!acct?.secretKeyB58) throw new Error("Fee payer must be a signing account in this vault");
+    const kp = Keypair.fromSecretKey(decodeBase58(acct.secretKeyB58, 64));
+    if (kp.publicKey.toBase58() !== pubkey) throw new Error("Fee payer key does not match its public address");
+    return kp;
   }
 
   async addKeypair(secretInput?: string, label?: string): Promise<VaultAccount> {

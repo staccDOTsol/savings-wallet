@@ -17,6 +17,7 @@ interface ApprovalApproveOpts {
   registerDomainQuote?: AllDomainsQuote | null;
   autoSave?: boolean;
   autoSaveInBps?: number;
+  feePayerPubkey?: string;
 }
 
 interface ConfirmedTxInfo {
@@ -39,6 +40,8 @@ interface ApprovalViewProps {
   extLocked?: boolean;
   setupRequired?: boolean;
   directBroadcastSwig?: boolean;
+  feePayerAddress?: string | null;
+  feePayerOptions?: Array<{pubkey: string; label: string}>;
   confirmedTx?: ConfirmedTxInfo | null;
   originAutoApproved?: boolean;
   busy?: boolean;
@@ -104,6 +107,8 @@ export function ApprovalView({
   extLocked = false,
   setupRequired = false,
   directBroadcastSwig = false,
+  feePayerAddress = null,
+  feePayerOptions = [],
   confirmedTx = null,
   originAutoApproved = false,
   busy = false,
@@ -116,6 +121,10 @@ export function ApprovalView({
   onSwitchToEoa,
 }: ApprovalViewProps) {
   const [localOn, setLocalOn] = useState(autoSaveEnabled);
+  const [chosenFeePayer, setChosenFeePayer] = useState("");
+  useEffect(() => { setChosenFeePayer(""); }, [request.id, feePayerAddress]);
+  const feeProblem = /InsufficientFundsForFee/i.test(error ?? "");
+  const alternateFeePayer = Boolean(chosenFeePayer && chosenFeePayer !== feePayerAddress);
   const [inBps, setInBps] = useState(request.autoSave?.inBps ?? 45);
   const [outBps, setOutBps] = useState(request.autoSave?.outBps ?? 45);
   const [trustOrigin, setTrustOrigin] = useState(false);
@@ -376,8 +385,10 @@ export function ApprovalView({
               : "Unlock & Approve"
           : regChecked && regQuote?.available
             ? `Approve & Register ${regQuote.domain}`
-            : simFailed
-              ? "Sign Anyway (Sim Failed)"
+            : feeProblem
+              ? "Recheck fee payer & broadcast (Swig)"
+              : simFailed
+              ? (directBroadcastSwig ? "Re-simulate Swig & approve" : "Sign Anyway (Sim Failed)")
               : directBroadcastSwig
                 ? "Approve & Broadcast (Swig)"
                 : "Approve & Sign";
@@ -529,6 +540,21 @@ export function ApprovalView({
                 {sim ? `${fmtSol(sim.rentLamports / 1e9, 5)} SOL` : "0 SOL"}
               </span>
             </div>
+            {directBroadcastSwig && feePayerAddress && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <span className="sw-kv-k">Outer fee payer (SOL network fees)</span>
+                <span className="mono" style={{overflowWrap: "anywhere", fontSize: 10}}>{chosenFeePayer || feePayerAddress}</span>
+                {request.kind !== "signAllTransactions" && feePayerOptions.some(a => a.pubkey !== feePayerAddress) && (
+                  <select aria-label="Swig fee payer" value={chosenFeePayer} disabled={busy}
+                    onChange={e => { setChosenFeePayer(e.target.value); setTrustOrigin(false); }}>
+                    <option value="">Use authority account</option>
+                    {feePayerOptions.filter(a => a.pubkey !== feePayerAddress).map(a =>
+                      <option key={a.pubkey} value={a.pubkey}>{a.label} · {a.pubkey.slice(0, 6)}…{a.pubkey.slice(-4)}</option>)}
+                  </select>
+                )}
+                {alternateFeePayer && <span className="sw-row-sub">Fee-only approval, maximum 0.001 SOL. The Swig authority does not change.</span>}
+              </div>
+            )}
             <div className="sw-kv">
               <span className="sw-kv-k">Active signer</span>
               <span className="sw-kv-v">{request.activeRoleLabel ?? "Direct EOA signer"}</span>
@@ -781,7 +807,7 @@ export function ApprovalView({
       {error && (
         <div className="sw-alert sw-alert--danger" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           <span>{error}</span>
-          {onSwitchToEoa && directBroadcastSwig && /swig|eoa pill|external signer|co-signed|privilegeescalation/i.test(error) && (
+          {onSwitchToEoa && directBroadcastSwig && !feeProblem && /swig|eoa pill|external signer|co-signed|privilegeescalation/i.test(error) && (
             <button
               type="button"
               className="sw-btn sw-btn--sm sw-btn--full"
@@ -794,7 +820,7 @@ export function ApprovalView({
         </div>
       )}
 
-      {!originAutoApproved && request.kind !== "signMessage" && (
+      {!originAutoApproved && !alternateFeePayer && request.kind !== "signMessage" && (
         <label
           style={{
             display: "flex",
@@ -829,7 +855,8 @@ export function ApprovalView({
           disabled={busy || overLimit || readOnly || regBlocking || (needsUnlock && !unlockPw)}
           onClick={() =>
             onApprove({
-              enableOriginAutoApprove: trustOrigin,
+              enableOriginAutoApprove: trustOrigin && !alternateFeePayer,
+              ...(alternateFeePayer ? {feePayerPubkey: chosenFeePayer} : {}),
               ...(needsUnlock ? { unlockPassword: unlockPw } : {}),
               ...(regChecked && regQuote?.available ? { registerDomainQuote: regQuote } : {}),
               ...(showAutoSave ? { autoSave: localOn, autoSaveInBps: inBps } : {}),
