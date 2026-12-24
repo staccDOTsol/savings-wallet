@@ -27,7 +27,7 @@ const JITO_TIPS = new Set([
 const PRECOMPILES = new Set(["Ed25519SigVerify111111111111111111111111111","KeccakSecp256k11111111111111111111111111111","Secp256r1SigVerify1111111111111111111111111"]);
 const ANCHOR_EVENT_CPI = [228,69,165,46,81,203,154,29];
 const USDT_MINT="Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
-const QUOTES = new Set([SOL_MINT, USDC_MINT, USDT_MINT]);
+const QUOTES = new Set([SOL_MINT, USDC_MINT]);
 const SAVINGS_QUOTES = new Set([SOL_MINT,USDC_MINT]);
 
 export type ParsedIx = {programId:string; accounts?:string[]; data?:string; parsed?:{type:string;info:Record<string,unknown>}; stackHeight?:number | null};
@@ -88,7 +88,7 @@ export function analyzeTx(tx:HistoryTx,wallets:Set<string>,extraDecimals:Readonl
  const tokenAccounts=new Map<string,{mint:string;decimals:number;owner?:string}>();
  const ownerByIndex=new Map<number,string>();
  for(const b of balances){if(b.owner)ownerByIndex.set(b.accountIndex,b.owner);if(keys[b.accountIndex])tokenAccounts.set(keys[b.accountIndex],{mint:b.mint,decimals:b.uiTokenAmount.decimals,owner:b.owner});}
- const mintDec=new Map<string,number>([...extraDecimals,[SOL_MINT,9],[USDC_MINT,6],[USDT_MINT,6]]);
+ const mintDec=new Map<string,number>([...extraDecimals,[SOL_MINT,9],[USDC_MINT,6]]);
  for(const b of balances){mintDec.set(b.mint,b.uiTokenAmount.decimals);}
  const opening=new Map<string,Delta>();
  for(const b of meta.preTokenBalances??[])if(wallets.has(b.owner??ownerByIndex.get(b.accountIndex)??"")){const amount=bigint(b.uiTokenAmount.amount);if(amount!==null){const old=opening.get(b.mint);opening.set(b.mint,{mint:b.mint,decimals:b.uiTokenAmount.decimals,amount:(old?.amount??0n)+amount});}}
