@@ -252,7 +252,7 @@ export function summarize(txs:TxAnalysis[],bps=45):HistorySummary{
 }
 
 export type ScanProgress={source:string;discovered:number;loaded:number;missing:number;pages:number;accounts:number;orderUnknown:number;done:boolean;reason?:string};
-type RpcResp<T>={id:number;result?:T;error?:{code:number;message:string}};
+type RpcResp<T>={id:number;result?:T;error?:{code:number;message:string;data?:{providers?:Array<{provider:string;status:number|string;rpcCode?:number;outcome?:string}>}}};
 type Sig={signature:string;slot:number;blockTime:number|null};
 export function validateHolosolEndpoint(endpoint:string){const u=new URL(endpoint);if(u.protocol!=="https:"||u.username||u.password||u.search||u.hash||!["holosol.xyz","rpc.holosol.xyz"].includes(u.hostname)||!(u.pathname==="/"||u.pathname==="/rpc"||/^\/s\/[A-Za-z0-9_-]{8,128}$/.test(u.pathname)))throw Error("Enter a Holosol HTTPS RPC URL or existing prepaid session URL.");return u.href;}
 export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:string;pageSize:number;batchSize:number;maxTransactions:number;signal:AbortSignal;onProgress:(p:ScanProgress)=>void;onPartial?:(txs:TxAnalysis[])=>void;allowPublicFallback?:boolean;provider?:"holosol"|"public";authKind?:"prepaid"|"fleet"}):Promise<{transactions:TxAnalysis[];progress:ScanProgress}>{
@@ -267,7 +267,8 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
    const v=await r.json();if(v?.error?.code===-32042)throw Error("Holosol credits required. No payment was initiated.");return v;
   }
  };
- const call=async<T>(method:string,params:unknown[]):Promise<T>=>{const v=await req({jsonrpc:"2.0",id:id++,method,params}) as RpcResp<T>;if(v.error)throw Error("Holosol "+method+": "+"RPC code "+v.error.code);if(v.result===undefined)throw Error("Missing "+method+" result");return v.result;};
+ const call=async<T>(method:string,params:unknown[]):Promise<T>=>{const v=await req({jsonrpc:"2.0",id:id++,method,params}) as RpcResp<T>;if(v.error){const safe=publicRpc&&Array.isArray(v.error.data?.providers)?v.error.data.providers.map(p=>p.provider+" "+p.status+(p.rpcCode!==undefined?" RPC "+p.rpcCode:"")+(p.outcome?" "+p.outcome:"")).join("; "):"";
+    throw Error((publicRpc?"Public mainnet":"Holosol")+" "+method+": RPC code "+v.error.code+(safe?" ("+safe+")":""));}if(v.result===undefined)throw Error("Missing "+method+" result");return v.result;};
  const sigs=new Map<string,Sig>(), transactions:TxAnalysis[]=[];const progress:ScanProgress={source:publicRpc?"Solana public RPC (fallback via wallet)":"Holosol RPC",discovered:0,loaded:0,missing:0,pages:0,accounts:0,orderUnknown:0,done:false};
  const update=()=>opts.onProgress({...progress});
  const max=opts.maxTransactions;const pageSize=publicRpc?Math.min(opts.pageSize,1000):opts.pageSize,batchSize=publicRpc?Math.min(opts.batchSize,5):opts.batchSize;let historyEnded=true, accountDiscoveryFailed=false;

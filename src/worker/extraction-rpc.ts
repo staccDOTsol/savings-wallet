@@ -2,17 +2,24 @@ import { decodeBase58, isValidPubkey, TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } 
 
 // Intentionally separate from the metered Holosol RPC route. No session key,
 // authorization header, payment, arbitrary host, simulation or write method.
+// Pocket's Foundation portal is documented keyless public mainnet RPC:
+// https://docs.pocket.network/developers/supported-chains/
+// It is separate from the JUP/quote-only integration and its known owner-index
+// limitations; provider errors fall through, never fabricate an empty history.
 const PUBLIC_PROVIDERS = [
-  "https://api.mainnet-beta.solana.com",
-  "https://solana-rpc.publicnode.com",
-  "https://api.mainnet.solana.com",
+  {label:"pocket",url:"https://solana.api.pocket.network",reliableEmpty:false},
+  {label:"solana-mainnet",url:"https://api.mainnet.solana.com",reliableEmpty:true},
+  {label:"solana-mainnet-beta",url:"https://api.mainnet-beta.solana.com",reliableEmpty:true},
+  {label:"publicnode",url:"https://solana-rpc.publicnode.com",reliableEmpty:false},
 ] as const;
+const providerCooldown=new Map<string,number>();
+type Attempt={provider:string;status:number|"network"|"cooldown"|"malformed";rpcCode?:number;outcome?:string};
 const MAX_REQUEST_BYTES=64*1024;
 const MAX_RESPONSE_BYTES=4*1024*1024;
 const MAX_BATCH=5;
 const windows=new Map<string,{start:number;used:number}>();
 type Call={jsonrpc:"2.0";id:number;method:string;params:unknown[]};
-type Reply={jsonrpc:"2.0";id:number;result?:unknown;error?:{code:number;message:string}};
+type Reply={jsonrpc:"2.0";id:number;result?:unknown;error?:{code:number;message:string;data?:{providers:Attempt[]}}};
 const err=(id:number,code:number,message:string):Reply=>({jsonrpc:"2.0",id,error:{code,message}});
 const json=(body:unknown,status=200,extra:Record<string,string>={})=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff","referrer-policy":"no-referrer",...extra}});
 const obj=(x:unknown):x is Record<string,unknown>=>Boolean(x)&&typeof x==="object"&&!Array.isArray(x);
@@ -77,24 +84,38 @@ async function lookup(call:Call,origin:string):Promise<Reply>{
  const cache=(globalThis.caches as unknown as {default?:Cache}|undefined)?.default;
  const ck=cache?await cacheKey(call,origin):null;
  if(cache&&ck){try{const existing=await cache.match(ck);if(existing){const value=await existing.json();return{jsonrpc:"2.0",id:call.id,result:value};}}catch{/* cache unavailable; proceed */}}
- let last:Reply=err(call.id,-32005,"Public mainnet read unavailable; no payment attempted");
- let empty:Reply|null=null;
+ const attempts:Attempt[]=[];
+ let trustedEmpty:Reply|null=null;
  for(const endpoint of PUBLIC_PROVIDERS){
+  if((providerCooldown.get(endpoint.label)??0)>Date.now()){attempts.push({provider:endpoint.label,status:"cooldown"});continue;}
   try{
-   const r=await fetch(endpoint,{method:"POST",headers:{"content-type":"application/json","accept":"application/json"},body:JSON.stringify(call),signal:AbortSignal.timeout(6500),redirect:"error"});
-   if(!r.ok)continue;
+   const r=await fetch(endpoint.url,{method:"POST",headers:{"content-type":"application/json","accept":"application/json"},body:JSON.stringify(call),signal:AbortSignal.timeout(6500),redirect:"error"});
+   if(!r.ok){
+    attempts.push({provider:endpoint.label,status:r.status});
+    // Respect provider rejection and rate limits. Don't repeatedly hit a
+    // blocked origin; cooldown is per isolate and does not change credentials.
+    if(r.status===403)providerCooldown.set(endpoint.label,Date.now()+300000);
+    else if(r.status===429)providerCooldown.set(endpoint.label,Date.now()+Math.max(10000,(Number(r.headers.get("retry-after"))||10)*1000));
+    continue;
+   }
    const data:unknown=JSON.parse(await readBounded(r.body,MAX_RESPONSE_BYTES));
-   if(!obj(data)||data.id!==call.id||data.jsonrpc!=="2.0")continue;
-   if(obj(data.error)){last=err(call.id,Number.isSafeInteger(data.error.code)?Number(data.error.code):-32005,"Public RPC method unavailable");continue;}
-   if(!Object.prototype.hasOwnProperty.call(data,"result"))continue;
+   if(!obj(data)||data.id!==call.id||data.jsonrpc!=="2.0"){attempts.push({provider:endpoint.label,status:"malformed"});continue;}
+   if(obj(data.error)){attempts.push({provider:endpoint.label,status:r.status,rpcCode:Number.isSafeInteger(data.error.code)?Number(data.error.code):-32005});continue;}
+   if(!Object.prototype.hasOwnProperty.call(data,"result")){attempts.push({provider:endpoint.label,status:"malformed"});continue;}
    const result=data.result;
-   // An archival miss from one public provider does not establish a missing tx.
-   if(result===null||call.method==="getSignaturesForAddress"&&Array.isArray(result)&&result.length===0){empty={jsonrpc:"2.0",id:call.id,result};continue;}
+   // Pocket/PublicNode demonstrably returned empty lists for recent history
+   // found on official RPC. An empty list from those alone is inconclusive.
+   // Try all available sources to prevent falsely reporting a wallet's history.
+   if(result===null||call.method==="getSignaturesForAddress"&&Array.isArray(result)&&result.length===0){
+    attempts.push({provider:endpoint.label,status:r.status,outcome:result===null?"null":"empty"});
+    if(endpoint.reliableEmpty)trustedEmpty={jsonrpc:"2.0",id:call.id,result};continue;
+   }
    if(cache&&ck){try{const encoded=JSON.stringify(result);if(encoded.length<2*1024*1024)await cache.put(ck,new Response(encoded,{headers:{"content-type":"application/json","cache-control":"public, max-age="+cacheTTL(call.method)}}));}catch{/* no cache dependency */}}
    return {jsonrpc:"2.0",id:call.id,result};
-  }catch{/* fallback to next fixed public endpoint */}
+  }catch{attempts.push({provider:endpoint.label,status:"network"});}
  }
- return empty??last;
+ if(trustedEmpty)return trustedEmpty;
+ return {jsonrpc:"2.0",id:call.id,error:{code:-32005,message:"Public mainnet read unavailable or inconclusive; no payment attempted",data:{providers:attempts}}};
 }
 export async function handleExtractionRpc(request:Request):Promise<Response>{
  const url=new URL(request.url),origin=url.origin;
