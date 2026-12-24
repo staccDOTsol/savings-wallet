@@ -1,3 +1,4 @@
+import { parseExtractionShare, extractionHtml, extractionPng } from "./extraction-share.ts";
 import { counters, formatCounter, freshPrices, type CounterState } from "../core/counters.ts";
 import { isValidPubkey } from "../core/codec.ts";
 const SITE_URL = "https://wallet.lping.fun";
@@ -468,6 +469,21 @@ export default {
 
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+
+    if ((path === "/extraction-party" || path === "/og/extraction.png") && (request.method === "GET" || request.method === "HEAD")) {
+      const share = parseExtractionShare(url);
+      if (!share) return jsonResponse({ok:false,error:"Invalid public wallet address"},400);
+      if (path.endsWith(".png")) {
+        return new Response(request.method === "HEAD" ? null : await extractionPng(share), {
+          headers: {...BASE_HEADERS,"content-type":"image/png","cache-control":"public, max-age=300"}
+        });
+      }
+      const shell = await env.ASSETS.fetch(new Request(new URL("/index.html",request.url)));
+      if (!shell.ok) return jsonResponse({ok:false,error:"Wallet assets unavailable"},503);
+      return new Response(request.method === "HEAD" ? null : extractionHtml(await shell.text(),share,origin), {
+        headers: {...BASE_HEADERS,"content-type":"text/html; charset=utf-8","cache-control":"no-cache, no-transform"}
+      });
     }
 
     if (path === "/health") {

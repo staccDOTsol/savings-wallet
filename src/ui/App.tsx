@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Connection, Keypair, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import {
   APP_SCOPES,
@@ -76,6 +76,8 @@ import type {
   WalletPortfolio,
   XnftEntry,
 } from "./types.ts";
+
+const ExtractionParty = lazy(() => import("./components/ExtractionParty.tsx"));
 
 const EMPTY_PORTFOLIO: WalletPortfolio = {
   address: "",
@@ -294,7 +296,7 @@ export function App({ mode }: AppProps) {
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [tab, setTab] = useState<AppTab>("home");
+  const [tab, setTab] = useState<AppTab>(() => mode === "pwa" && location.pathname === "/extraction-party" ? "extraction" : "home");
   const [activeMode, setActiveMode] = useState<ActiveAccountMode>("eoa");
   const [modulesOpen, setModulesOpen] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
@@ -1489,7 +1491,7 @@ export function App({ mode }: AppProps) {
     return list;
   }, [unlocked, activeMode, eoaAddress, swigState.deployed, swigState.walletAddress]);
 
-  const showSideColumn = mode === "pwa" && tab !== "xnfts";
+  const showSideColumn = mode === "pwa" && tab !== "xnfts" && tab !== "extraction";
 
   return (
     <div className={`sw-shell ${mode === "popup" ? "sw-shell--popup" : ""}`}>
@@ -1601,6 +1603,10 @@ export function App({ mode }: AppProps) {
                 void sendPopupMsg({ type: "swig:setSignerMode", mode: "eoa" });
               }}
             />
+          ) : tab === "extraction" && mode === "pwa" ? (
+            <Suspense fallback={<div className="sw-card">Loading Extraction Party…</div>}>
+              <ExtractionParty wallets={[eoaAddress, swigState.walletAddress ?? ""].filter(Boolean)} onBack={() => {setTab("home"); if(location.pathname === "/extraction-party")history.replaceState(null,"","/");}} />
+            </Suspense>
           ) : !unlocked && tab !== "xnfts" ? (
             <>
               <LiveCountersStrip apiBase={mode === "popup" ? "https://wallet.lping.fun" : ""} />
@@ -1612,6 +1618,7 @@ export function App({ mode }: AppProps) {
                 >
                   Browse {xnfts.length || 35} xNFTs →
                 </button>
+                {mode === "pwa" && <button type="button" className="sw-btn sw-btn--xs sw-btn--accent-outline" onClick={() => setTab("extraction")}>Extraction Party! ↗</button>}
               </div>
               <OnboardingView
                 vaultExists={vaultExists}
@@ -1700,6 +1707,7 @@ export function App({ mode }: AppProps) {
                   Send
                 </button>
               </nav>
+              {mode === "pwa" && <button type="button" className="sw-btn sw-btn--accent-outline sw-btn--full" onClick={() => setTab("extraction")}>Extraction Party! ↗</button>}
 
               {tab === "xnfts" && (
                 <XnftLauncherView

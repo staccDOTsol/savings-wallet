@@ -1,0 +1,300 @@
+import { decodeBase58, decodeBase64, encodeBase58, SOL_MINT, USDC_MINT, COMPUTE_BUDGET_PROGRAM_ID, SYSTEM_PROGRAM_ID, LP_ZAP_PROGRAM_ID, isValidPubkey, TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from "./codec.ts";
+import { VIXEN_CATALOG } from "./vixen-catalog.ts";
+
+type Field = [string, unknown];
+type Program = { name: string; parser: string; instructions: Record<string, {disc: number[]; accounts: string[]}>; events: Record<string, {disc: number[]; fields: Field[]}> };
+export const CATALOG = VIXEN_CATALOG as unknown as Record<string, Program>;
+export const CATALOG_COMMIT = "a798bc41ff83baa6882ec625cde9caccea657ffc";
+export const CATALOG_SOURCE = "https://github.com/rpcpool/yellowstone-vixen/tree/" + CATALOG_COMMIT;
+export const BUILT_INS = {
+ "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA":"SPL Token",
+ "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb":"Token-2022",
+ "SPoo1Ku8WFXoNDMHPsrGSTSG1Y47rzgn41SLUNakuHy":"SPL Stake Pool",
+ "BPFLoaderUpgradeab1e11111111111111111111111":"Upgradeable BPF Loader",
+};
+const JITO_TIPS = new Set([
+ "96gYZGLnJYVFmbjzopPSU6QiEV5fGqZNyN9nmNhvrZU5",
+ "HFqU5x63VTqvQss8hp11i4wVV8bD44PvwucfZ2bU7gRe",
+ "Cw8CFyM9FkoMi7K7Crf6HNQqf4uEMzpKw6QNghXLvLkY",
+ "ADaUMid9yfUytqMBgopwjb2DTLSokTSzL1zt6iGPaS49",
+ "DfXygSm4jCyNCybVYYK6DwvWqjKee8pbDmJGcLWNDXjh",
+ "ADuUkR4vqLUMWXxW9gh6D6L8pMSawimctcNZ5pGwDcEt",
+ "DttWaMuVvTiduZRnguLF7jNxTgiMBZ1hyAumKUiL2KRL",
+ "3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT",
+]);
+const PRECOMPILES = new Set(["Ed25519SigVerify111111111111111111111111111","KeccakSecp256k11111111111111111111111111111","Secp256r1SigVerify1111111111111111111111111"]);
+const ANCHOR_EVENT_CPI = [228,69,165,46,81,203,154,29];
+const QUOTES = new Set([SOL_MINT, USDC_MINT]);
+
+export type ParsedIx = {programId:string; accounts?:string[]; data?:string; parsed?:{type:string;info:Record<string,unknown>}; stackHeight?:number | null};
+type Key = string | {pubkey:string;signer?:boolean;writable?:boolean};
+type TokenBalance = {accountIndex:number;mint:string;owner?:string;uiTokenAmount:{amount:string;decimals:number}};
+export type HistoryTx = {slot:number;blockTime:number|null;version?:number|string;transaction:{signatures:string[];message:{accountKeys:Key[];header?:{numRequiredSignatures:number};instructions:ParsedIx[]}};meta:{fee:number;err:unknown;preBalances:number[];postBalances:number[];preTokenBalances?:TokenBalance[];postTokenBalances?:TokenBalance[];innerInstructions?:{index:number;instructions:ParsedIx[]}[]|null;logMessages?:string[]|null;computeUnitsConsumed?:number}|null};
+export type FeeLine = {mint:string;decimals:number;amount:bigint;category:"amm"|"launchpad"|"aggregator"|"token-transfer";program:string;event:string;signature:string};
+export type Delta = {mint:string;decimals:number;amount:bigint};
+export type Trade = {asset:string;assetDecimals:number;quote:string;quoteDecimals:number;assetAmount:bigint;quoteAmount:bigint;side:"buy"|"sell";price:number;source:"wallet-token-balances"|"pump-event"|"jupiter-route-events";time:number;slot:number;signature:string};
+export type TxAnalysis = {signature:string;slot:number;time:number|null;failed:boolean;networkFee:bigint;baseFee:bigint;priorityFee:bigint;unsplitFee:bigint;tip:bigint;fees:FeeLine[];programs:string[];instructions: string[];trade:Trade|null;deltas:Delta[];unknownFee:boolean;ambiguous:boolean;alreadySaved:boolean;replayLegs:Delta[];ownedAccounts:string[];spotImpactBps:number[];spotShortfallBps:number[];};
+
+const bigint = (value:unknown):bigint|null => {try {if(typeof value==="bigint")return value; if(typeof value==="string" && /^-?\d+$/.test(value))return BigInt(value); if(typeof value==="number" && Number.isSafeInteger(value))return BigInt(value); }catch{}return null};
+const key = (v:Key):string => typeof v==="string"?v:v.pubkey;
+const bytes=(s?:string):Uint8Array=>{try{return s?decodeBase58(s):new Uint8Array()}catch{return new Uint8Array()}};
+const prefix=(d:Uint8Array,p:number[])=>p.length>0&&p.every((v,i)=>d[i]===v);
+const qty=(a:bigint,dec:number)=>Number(a)/10**dec;
+const abs=(v:bigint)=>v<0n?-v:v;
+function numberLE(d:Uint8Array,o:number,n:number,signed=false):bigint {if(o+n>d.length)throw Error("short event");let x=0n;for(let i=n-1;i>=0;i--)x=(x<<8n)|BigInt(d[o+i]);return signed&&x>=1n<<BigInt(n*8-1)?x-(1n<<BigInt(n*8)):x;}
+function eventDecode(data:Uint8Array,fields:Field[]):Record<string,string|bigint|boolean> {
+ let pos=8;const values:Record<string,string|bigint|boolean>={};
+ for (const [name,t] of fields) {
+  if(t==="pubkey"||t==="publicKey"){if(pos+32>data.length)break;values[name]=encodeBase58(data.slice(pos,pos+32));pos+=32;}
+  else if(t==="bool"){if(pos>=data.length||data[pos]>1)break;values[name]=Boolean(data[pos++]);}
+  else if(typeof t==="string" && /^[ui](8|16|32|64|128)$/.test(t)){const n=Number(t.slice(1))/8;if(pos+n>data.length)break;values[name]=numberLE(data,pos,n,t[0]==="i");pos+=n;}
+  else break; // Never infer offset after an unsupported variable/defined type.
+ }
+ return values;
+}
+function decodeInstruction(ix:ParsedIx):{name:string;accounts:Record<string,string>}|null {
+ const p=CATALOG[ix.programId];if(!p)return null;const b=bytes(ix.data);
+ const native=p.parser==="raydium-amm-v4-parser";
+ // Native tags map to deployed Raydium AMM instruction enum. Other names remain catalog-only.
+ const nativeName=({9:"swapBaseIn",11:"swapBaseOut"} as Record<number,string>)[b[0]];
+ const entry=Object.entries(p.instructions).find(([name,desc])=>native?nativeName===name:prefix(b,desc.disc));
+ if(!entry)return null;const [name,desc]=entry, a:Record<string,string>={};
+ for(let i=0;i<desc.accounts.length;i++){const v=ix.accounts?.[i];if(v)a[desc.accounts[i]]=v;}
+ return {name,accounts:a};
+}
+function instructionList(tx:HistoryTx):ParsedIx[]{return [...tx.transaction.message.instructions,...(tx.meta?.innerInstructions??[]).flatMap(x=>x.instructions)]}
+function feeParts(tx:HistoryTx,pays:boolean){const total=pays?bigint(tx.meta?.fee)??0n:0n;let sigs=BigInt(tx.transaction.signatures.length);let hasPrice=false;
+ for(const ix of tx.transaction.message.instructions){const b=bytes(ix.data);if(PRECOMPILES.has(ix.programId)){if(!b.length)return {networkFee:total,baseFee:0n,priorityFee:0n,unsplitFee:total};sigs+=BigInt(b[0]);}
+ if(ix.programId===COMPUTE_BUDGET_PROGRAM_ID && (b[0]===3||b[0]===0||/price|requestUnits/i.test(ix.parsed?.type??"")))hasPrice=true;}
+ const base=sigs*5000n;
+ if(total<base||(!hasPrice&&total!==base))return{networkFee:total,baseFee:0n,priorityFee:0n,unsplitFee:total};
+ return{networkFee:total,baseFee:base,priorityFee:total-base,unsplitFee:0n};
+}
+function signedWallet(tx:HistoryTx,wallets:Set<string>){return tx.transaction.message.accountKeys.some((k,i)=>wallets.has(key(k))&&(typeof k==="string"?i<(tx.transaction.message.header?.numRequiredSignatures??tx.transaction.signatures.length):k.signer));}
+export function analyzeTx(tx:HistoryTx,wallets:Set<string>):TxAnalysis {
+ const meta=tx.meta, signature=tx.transaction.signatures[0],keys=tx.transaction.message.accountKeys.map(key), ix=instructionList(tx);
+ const failed=!meta||meta.err!==null, signed=signedWallet(tx,wallets);
+ const out:TxAnalysis={signature,slot:tx.slot,time:tx.blockTime,failed,...feeParts(tx,wallets.has(keys[0])),tip:0n,fees:[],programs:[],instructions:[],trade:null,deltas:[],unknownFee:false,ambiguous:false,alreadySaved:ix.some(i=>i.programId===LP_ZAP_PROGRAM_ID),replayLegs:[],ownedAccounts:[],spotImpactBps:[],spotShortfallBps:[]};
+ const covered=ix.map(i=>({i,decoded:decodeInstruction(i)})).filter(x=>CATALOG[x.i.programId]||BUILT_INS[x.i.programId as keyof typeof BUILT_INS]);
+ out.programs=[...new Set(covered.map(x=>x.i.programId))];
+ out.instructions=covered.flatMap(x=>x.decoded?[CATALOG[x.i.programId].name+" · "+x.decoded.name]:[]);
+ if(failed||!meta)return out;
+ for(const i of ix){const info=i.parsed?.info;if(i.programId===SYSTEM_PROGRAM_ID&&i.parsed?.type==="transfer"&&info&&typeof info.source==="string"&&wallets.has(info.source)&&typeof info.destination==="string"&&JITO_TIPS.has(info.destination))out.tip+=bigint(info.lamports)??0n;}
+ const balances=[...(meta.preTokenBalances??[]),...(meta.postTokenBalances??[])];
+ const tokenAccounts=new Map<string,{mint:string;decimals:number;owner?:string}>();
+ const ownerByIndex=new Map<number,string>();
+ for(const b of balances){if(b.owner)ownerByIndex.set(b.accountIndex,b.owner);if(keys[b.accountIndex])tokenAccounts.set(keys[b.accountIndex],{mint:b.mint,decimals:b.uiTokenAmount.decimals,owner:b.owner});}
+ const mintDec=new Map<string,number>([[SOL_MINT,9],[USDC_MINT,6]]);
+ for(const b of balances){mintDec.set(b.mint,b.uiTokenAmount.decimals);}
+ const owned=new Map<string,Delta>();
+ for(const [list,sign] of [[meta.preTokenBalances??[],-1n],[meta.postTokenBalances??[],1n]] as const)for(const b of list){if(!wallets.has(b.owner??ownerByIndex.get(b.accountIndex)??""))continue;const amount=bigint(b.uiTokenAmount.amount);if(amount===null)continue;const old=owned.get(b.mint);owned.set(b.mint,{mint:b.mint,decimals:b.uiTokenAmount.decimals,amount:(old?.amount??0n)+sign*amount});}
+ out.deltas=[...owned.values()].filter(d=>d.amount!==0n);
+ out.ownedAccounts=[...tokenAccounts].filter(([,v])=>v.owner&&wallets.has(v.owner)).map(([a])=>a);
+ const activeTrade=covered.filter(x=>x.decoded&&/swap|^buy|^sell|route|exchange|trade/i.test(x.decoded.name));
+ // Successful instruction logs only; maintain invocation stack so another program cannot spoof events.
+ const stack:string[]=[];const logEvents:{program:string;name:string;v:Record<string,string|bigint|boolean>}[]=[];
+ const cpiEvents:typeof logEvents=[];
+ const parse=(pid:string,data:Uint8Array,dest:typeof logEvents)=>{const p=CATALOG[pid];if(!p)return;for(const [name,e] of Object.entries(p.events))if(prefix(data,e.disc)){dest.push({program:pid,name,v:eventDecode(data,e.fields)});break;}};
+ for(const line of meta.logMessages??[]){const open=/^Program ([A-Za-z0-9]+) invoke \[\d+\]$/.exec(line);if(open){stack.push(open[1]);continue;}const close=/^Program ([A-Za-z0-9]+) (?:success|failed:.*)$/.exec(line);if(close){if(stack.at(-1)===close[1])stack.pop();else stack.length=0;continue;}if(line.startsWith("Program data: ")&& stack.length){try{parse(stack.at(-1)!,decodeBase64(line.slice(14)),logEvents);}catch{}}}
+ for(const i of ix){const b=bytes(i.data);if(prefix(b,ANCHOR_EVENT_CPI))parse(i.programId,b.slice(8),cpiEvents);}
+ // A venue may log its event as well as self-CPI; use CPI when present for that venue.
+ const events=[...cpiEvents,...logEvents.filter(e=>!cpiEvents.some(c=>c.program===e.program))];
+ const matchedTradeEvents=new Set<string>();
+ for(const e of events){const p=CATALOG[e.program],v=e.v;
+  if(!/^(TradeEvent|BuyEvent|SellEvent|SwapEvent|Swap|Traded|FeeEvent|EvtSwap)$/.test(e.name))continue;
+  const user=v.user??v.sender??v.from;
+  const matches=activeTrade.filter(a=>a.i.programId===e.program&&a.decoded);
+  // Require exact ownership when event carries a user, otherwise a uniquely identified wallet-owned route.
+  const direct=typeof user==="string"&&wallets.has(user);
+  const routeOwner=matches.some(a=>Object.entries(a.decoded!.accounts).some(([n,x])=>/^(payer|user|tokenAuthority|user_transfer_authority|sender)$/i.test(n)&&wallets.has(x)));
+  if(!direct&&!routeOwner&&!(signed&&matches.length===1&&out.deltas.some(d=>d.amount<0n)&&out.deltas.some(d=>d.amount>0n)))continue;
+  if(typeof user==="string"&&!wallets.has(user)&&!routeOwner)continue;
+  if(matches.length!==1 && !direct)continue;
+  const a=matches.length===1?matches[0].decoded!.accounts:{};
+  const amount=(field:string)=>typeof v[field]==="bigint"?v[field] as bigint:null;
+  const add=(mint:string|undefined,fields:string[],category:FeeLine["category"])=>{
+   if(!mint||!mintDec.has(mint)||fields.some(f=>amount(f)===null))return false;
+   const sum=fields.reduce((s,f)=>s+amount(f)!,0n);
+   if(sum<0n)return false;
+   if(sum)out.fees.push({mint,decimals:mintDec.get(mint)!,amount:sum,category,program:e.program,event:e.name+":"+fields.join("+"),signature});return true;
+  };
+  const tokenMint=(addr:string|undefined)=>addr?tokenAccounts.get(addr)?.mint:undefined;
+  let complete=false;
+  if(p.parser==="pumpfun-parser"&&e.name==="TradeEvent"&&direct){complete=add(SOL_MINT,["fee","creator_fee"],"launchpad");
+   const mint=v.mint,sol=amount("sol_amount"),token=amount("token_amount"),fee=amount("fee"),creator=amount("creator_fee");
+   if (complete&&typeof mint==="string"&&mintDec.has(mint)&&sol!==null&&token!==null&&fee!==null&&creator!==null&&token>0n&&tx.blockTime!==null&&activeTrade.filter(x=>x.i.programId===e.program).length===1&&activeTrade.length===1) {
+    const buy=v.is_buy===true,quote=buy?sol+fee+creator:sol-fee-creator;
+    if(quote>0n)out.trade={asset:mint,assetDecimals:mintDec.get(mint)!,quote:SOL_MINT,quoteDecimals:9,assetAmount:token,quoteAmount:quote,side:buy?"buy":"sell",price:qty(quote,9)/qty(token,mintDec.get(mint)!),source:"pump-event",time:tx.blockTime,slot:tx.slot,signature};
+   }
+  } else if(p.parser==="pump-swaps-parser"&&direct){complete=add(a.quote_mint??tokenMint(v.user_quote_token_account as string),["lp_fee","protocol_fee","coin_creator_fee"],"amm");}
+  else if(p.parser==="jupiter-swap-parser"&&e.name==="FeeEvent"&&typeof v.account==="string"&&!wallets.has(tokenAccounts.get(v.account)?.owner??"")&&!wallets.has(v.account))complete=add(typeof v.mint==="string"?v.mint:undefined,["amount"],"aggregator");
+  else if(p.parser==="moonshot-parser"&&direct)complete=add(typeof v.costToken==="string"?(v.costToken===SYSTEM_PROGRAM_ID?SOL_MINT:v.costToken):undefined,["dexFee","helioFee"],"launchpad");
+  else if(p.parser==="orca-whirlpool-parser"&&e.name==="Traded"&&matches.length===1){
+   const mint=v.aToB?(a.tokenMintA??tokenMint(a.tokenVaultA)):(a.tokenMintB??tokenMint(a.tokenVaultB));
+   complete=add(mint,["lpFee","protocolFee"],"amm");
+   const output=v.aToB?(a.tokenMintB??tokenMint(a.tokenVaultB)):(a.tokenMintA??tokenMint(a.tokenVaultA));
+   add(mint,["inputTransferFee"],"token-transfer");add(output,["outputTransferFee"],"token-transfer");
+   // Historical before/after sqrt prices are emitted by the on-chain Whirlpool program.
+   // This is spot movement plus a combined spot-vs-fill shortfall, not a signed executable quote.
+   const pre=amount("preSqrtPrice"),post=amount("postSqrtPrice"),actualIn=amount("inputAmount"),actualOut=amount("outputAmount");
+   if(pre&&post&&actualIn&&actualOut&&v.aToB!==undefined){
+    const ratio=(Number(post)/Number(pre))**2, rawSpot=(Number(pre)/2**64)**2;
+    const impact=(1-(v.aToB?ratio:1/ratio))*10000;
+    const expected=Number(actualIn)*(v.aToB?rawSpot:1/rawSpot);
+    const shortfall=(1-Number(actualOut)/expected)*10000;
+    if(Number.isFinite(impact))out.spotImpactBps.push(impact);
+    if(Number.isFinite(shortfall))out.spotShortfallBps.push(shortfall);
+   }
+  }else if(p.parser==="meteora-parser"&&e.name==="Swap"){complete=add(v.swapForY?a.tokenXMint:a.tokenYMint,["fee"],"amm");}
+  else if(p.parser==="raydium-cpmm-parser"&&e.name==="SwapEvent"){
+   // trade_fee is charged in input; creator fee direction is explicit in the pinned IDL.
+   const mi=typeof v.input_mint==="string"?v.input_mint:undefined,mo=typeof v.output_mint==="string"?v.output_mint:undefined;
+   complete=add(mi,["trade_fee"],"amm")&&add(v.creator_fee_on_input?mi:mo,["creator_fee"],"amm");
+   add(mi,["input_transfer_fee"],"token-transfer");add(mo,["output_transfer_fee"],"token-transfer");
+  }else if(p.parser==="raydium-launchpad-parser"&&e.name==="TradeEvent"&&matches.length===1)complete=add(a.quote_token_mint,["protocol_fee","platform_fee","creator_fee","share_fee"],"launchpad");
+  else if(p.parser==="raydium-clmm-parser"&&e.name==="SwapEvent"){
+   add(a.inputVaultMint??tokenMint(a.inputVault),[v.zeroForOne?"transferFee0":"transferFee1"],"token-transfer");
+   add(a.outputVaultMint??tokenMint(a.outputVault),[v.zeroForOne?"transferFee1":"transferFee0"],"token-transfer");
+  }
+  if(complete)matchedTradeEvents.add(e.program);
+ }
+ out.unknownFee=activeTrade.some(a=>!matchedTradeEvents.has(a.i.programId));
+ // Net wallet token amount, exact swap counterpart only. Native SOL not reconstructed from net
+ // lamports because rent, unrelated transfers and account closures are inseparable without a trade event.
+ if(!out.trade&&activeTrade.length>0&&out.deltas.length===2&&tx.blockTime!==null&&signed){
+  const [x,y]=out.deltas;
+  const q=QUOTES.has(x.mint)&&!QUOTES.has(y.mint)?x:QUOTES.has(y.mint)&&!QUOTES.has(x.mint)?y:null;
+  const a=q===x?y:q===y?x:null;
+  if(q&&a&&q.amount*a.amount<0n){const asset=abs(a.amount),quote=abs(q.amount);out.trade={asset:a.mint,assetDecimals:a.decimals,quote:q.mint,quoteDecimals:q.decimals,assetAmount:asset,quoteAmount:quote,side:a.amount>0n?"buy":"sell",price:qty(quote,q.decimals)/qty(asset,a.decimals),source:"wallet-token-balances",time:tx.blockTime,slot:tx.slot,signature};}
+ }
+ if(!out.trade&&tx.blockTime!==null&&signed){
+  const routes=activeTrade.filter(a=>CATALOG[a.i.programId].parser==="jupiter-swap-parser"&&/route/i.test(a.decoded!.name)&&Object.entries(a.decoded!.accounts).some(([n,x])=>n==="user_transfer_authority"&&wallets.has(x)));
+  const jet=events.filter(e=>CATALOG[e.program].parser==="jupiter-swap-parser");
+  if(routes.length===1&&!jet.some(e=>e.name==="FeeEvent")){
+   const net=new Map<string,bigint>();let valid=false;
+   for(const e of jet.filter(e=>e.name==="SwapEvent")){const v=e.v,im=v.input_mint,om=v.output_mint,ia=v.input_amount,oa=v.output_amount;if(typeof im!=="string"||typeof om!=="string"||typeof ia!=="bigint"||typeof oa!=="bigint"){valid=false;break;}valid=true;net.set(im,(net.get(im)??0n)-ia);net.set(om,(net.get(om)??0n)+oa);}
+   const legs=[...net].filter(([,n])=>n!==0n);
+   if(valid&&legs.length===2&&legs[0][1]*legs[1][1]<0n){
+    const q=legs.find(([m])=>QUOTES.has(m)),a=legs.find(([m])=>!QUOTES.has(m));
+    if(q&&a&&mintDec.has(a[0])&&mintDec.has(q[0])){
+     const walletAsset=out.deltas.find(d=>d.mint===a[0]), walletQuote=out.deltas.find(d=>d.mint===q[0]);
+     // Actual token leg reconciled; native SOL unwrap can leave no token delta.
+     if(walletAsset?.amount===a[1]&&(!walletQuote&&q[0]===SOL_MINT||walletQuote?.amount===q[1])){
+      const ad=mintDec.get(a[0])!,qd=mintDec.get(q[0])!;out.trade={asset:a[0],assetDecimals:ad,quote:q[0],quoteDecimals:qd,assetAmount:abs(a[1]),quoteAmount:abs(q[1]),side:a[1]>0n?"buy":"sell",price:qty(abs(q[1]),qd)/qty(abs(a[1]),ad),source:"jupiter-route-events",time:tx.blockTime,slot:tx.slot,signature};
+     }
+    }
+   }
+  }
+ }
+ out.ambiguous=activeTrade.length>0&&!out.trade;
+ // Cover stable-to-stable (SOL/USDC included) too; only actual two-leg observed swaps.
+ if(activeTrade.length>0&&out.deltas.length===2&&out.deltas[0].amount*out.deltas[1].amount<0n&&signed)
+  out.replayLegs=out.deltas.filter(d=>QUOTES.has(d.mint));
+ if(out.trade&&!out.replayLegs.some(d=>d.mint===out.trade!.quote))
+  out.replayLegs.push({mint:out.trade.quote,decimals:out.trade.quoteDecimals,amount:out.trade.quoteAmount});
+ return out;
+}
+
+export type BasisRow={asset:string;quote:string;qty:number;cost:number;realized:number;lastPrice:number;lastTime:number;unknownQty:number};
+export type Realized={asset:string;quote:string;pnl:number;time:number;signature:string;price:number;amount:number};
+export type HistorySummary={totalNetwork:bigint;base:bigint;priority:bigint;unsplit:bigint;tips:bigint;fees:FeeLine[];unknownFeeTx:number;ambiguousTx:number;rows:BasisRow[];realizations:Realized[];replay:{mint:string;decimals:number;saved:bigint;rake:bigint;trades:number}[];worstFumble:{asset:string;quote:string;value:number;time:number;laterTime:number}|null;monthly:{month:string;quote:string;pnl:number;trades:number}[];};
+export function summarize(txs:TxAnalysis[],bps=45):HistorySummary{
+ const s:HistorySummary={totalNetwork:0n,base:0n,priority:0n,unsplit:0n,tips:0n,fees:[],unknownFeeTx:0,ambiguousTx:0,rows:[],realizations:[],replay:[],worstFumble:null,monthly:[]};
+ const basis=new Map<string,BasisRow>(), unknown=new Map<string,number>();
+ const replay=new Map<string,HistorySummary["replay"][number]>();
+ const daily=new Map<string,HistorySummary["monthly"][number]>();
+ const sells:Trade[]=[];
+ const ordered=[...txs].sort((a,b)=>a.slot-b.slot||(a.time??0)-(b.time??0)); // caller preserves chain order within slot
+ for(const t of ordered){
+  s.totalNetwork+=t.networkFee;s.base+=t.baseFee;s.priority+=t.priorityFee;s.unsplit+=t.unsplitFee;s.tips+=t.tip;s.fees.push(...t.fees);s.unknownFeeTx+=Number(t.unknownFee);s.ambiguousTx+=Number(t.ambiguous);
+  if(t.failed)continue;
+  for(const d of t.deltas){if(t.trade&&(d.mint===t.trade.asset||d.mint===t.trade.quote))continue;if(QUOTES.has(d.mint))continue;const delta=qty(d.amount,d.decimals);
+   // A transferred asset destroys provenance of the outgoing cost basis unless we know its origin.
+   if(delta<0){let remaining=-delta;const u=unknown.get(d.mint)??0;unknown.set(d.mint,Math.max(0,u-remaining));remaining=Math.max(0,remaining-u);for(const r of basis.values())if(r.asset===d.mint&&remaining>0){const n=Math.min(r.qty,remaining);r.cost*=r.qty>0?(r.qty-n)/r.qty:0;r.qty-=n;remaining-=n;}}
+   else unknown.set(d.mint,(unknown.get(d.mint)??0)+delta);
+  }
+  if(!t.alreadySaved){for(const leg of t.replayLegs){const lock=abs(leg.amount)*BigInt(bps)/10000n;if(lock>0n){const rake=lock/10n;const p=replay.get(leg.mint)??{mint:leg.mint,decimals:leg.decimals,saved:0n,rake:0n,trades:0};p.saved+=lock-rake;p.rake+=rake;p.trades++;replay.set(leg.mint,p);}}}
+  const tr=t.trade;if(!tr)continue;
+  const k=tr.asset+":"+tr.quote, amount=qty(tr.assetAmount,tr.assetDecimals), cost=qty(tr.quoteAmount,tr.quoteDecimals);
+  let r=basis.get(k);if(!r){r={asset:tr.asset,quote:tr.quote,qty:0,cost:0,realized:0,lastPrice:tr.price,lastTime:tr.time,unknownQty:0};basis.set(k,r);}
+  r.lastPrice=tr.price;r.lastTime=tr.time;
+  if(tr.side==="buy"){r.qty+=amount;r.cost+=cost;}
+  else {
+   const otherBasis=[...basis.values()].some(x=>x.asset===tr.asset&&x.quote!==tr.quote&&x.qty>1e-12);
+   const u=unknown.get(tr.asset)??0;
+   // Unknown opening/transferred lots and cross-quote positions cannot be assigned a cost basis.
+   if(u<=1e-12&&!otherBasis&&amount<=r.qty+1e-12&&r.qty>0){
+    const q=Math.min(amount,r.qty),avg=r.cost/r.qty,pnl=cost-q*avg;r.qty-=q;r.cost-=q*avg;r.realized+=pnl;
+    const item={asset:tr.asset,quote:tr.quote,pnl,time:tr.time,signature:tr.signature,price:tr.price,amount:q};s.realizations.push(item);
+    const month=new Date(tr.time*1000).toISOString().slice(0,7),mk=month+":"+tr.quote;const m=daily.get(mk)??{month,quote:tr.quote,pnl:0,trades:0};m.pnl+=pnl;m.trades++;daily.set(mk,m);
+   } else {
+    // Unknown lot assignment: remove affected known basis conservatively and do not recognize P&L.
+    for(const x of basis.values())if(x.asset===tr.asset){x.qty=0;x.cost=0;}
+    unknown.set(tr.asset,Math.max(0,u-amount));r.unknownQty+=amount;
+   }
+   sells.push(tr);
+  }
+  for(const old of sells)if(old.asset===tr.asset&&old.quote===tr.quote&&old.time<tr.time&&tr.price>old.price){const value=(tr.price-old.price)*qty(old.assetAmount,old.assetDecimals);if(!s.worstFumble||s.worstFumble.quote===tr.quote&&value>s.worstFumble.value)s.worstFumble={asset:tr.asset,quote:tr.quote,value,time:old.time,laterTime:tr.time};}
+ }
+ s.rows=[...basis.values()].map(r=>({...r,unknownQty:r.unknownQty+(unknown.get(r.asset)??0)}));s.replay=[...replay.values()];s.monthly=[...daily.values()];return s;
+}
+
+export type ScanProgress={discovered:number;loaded:number;missing:number;pages:number;accounts:number;orderUnknown:number;done:boolean;reason?:string};
+type RpcResp<T>={id:number;result?:T;error?:{code:number;message:string}};
+type Sig={signature:string;slot:number;blockTime:number|null};
+export function validateHolosolEndpoint(endpoint:string){const u=new URL(endpoint);if(u.protocol!=="https:"||u.username||u.password||u.search||u.hash||!["holosol.xyz","rpc.holosol.xyz"].includes(u.hostname)||!(u.pathname==="/"||u.pathname==="/rpc"||/^\/s\/[A-Za-z0-9_-]{8,128}$/.test(u.pathname)))throw Error("Enter a Holosol HTTPS RPC URL or existing prepaid session URL.");return u.href;}
+export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:string;pageSize:number;batchSize:number;maxTransactions:number;signal:AbortSignal;onProgress:(p:ScanProgress)=>void;onPartial?:(txs:TxAnalysis[])=>void}):Promise<{transactions:TxAnalysis[];progress:ScanProgress}>{
+ const rpc=validateHolosolEndpoint(opts.rpc);if(opts.wallets.some(w=>!isValidPubkey(w)))throw Error("Invalid Solana public address.");
+ const wallets=new Set(opts.wallets);let id=1;
+ const req=async(body:unknown):Promise<unknown>=>{const r=await fetch(rpc,{method:"POST",headers:{"content-type":"application/json",...(opts.apiKey?(opts.apiKey.startsWith("hs_")?{authorization:"Bearer "+opts.apiKey}:{"x-holosol-session":opts.apiKey}):{})},body:JSON.stringify(body),signal:opts.signal,referrerPolicy:"no-referrer",cache:"no-store"});
+ if(r.status===402)throw Error("Holosol credits required. Use an existing funded URL/key; no purchase was made.");if(!r.ok)throw Error("Holosol HTTP "+r.status);const v=await r.json();if(v?.error?.code===-32042)throw Error("Holosol credits required. No payment was initiated.");return v;};
+ const call=async<T>(method:string,params:unknown[]):Promise<T>=>{const v=await req({jsonrpc:"2.0",id:id++,method,params}) as RpcResp<T>;if(v.error)throw Error("Holosol "+method+": "+"RPC code "+v.error.code);if(v.result===undefined)throw Error("Missing "+method+" result");return v.result;};
+ const sigs=new Map<string,Sig>(), transactions:TxAnalysis[]=[];const progress:ScanProgress={discovered:0,loaded:0,missing:0,pages:0,accounts:0,orderUnknown:0,done:false};
+ const update=()=>opts.onProgress({...progress});
+ const max=opts.maxTransactions;let historyEnded=true, accountDiscoveryFailed=false;
+ const scanAccounts=new Set(wallets), scanned=new Set<string>(), loaded=new Set<string>();
+ const chainOrder=new Map<number,Map<string,number>>();
+ const order=()=>transactions.sort((a,b)=>a.slot-b.slot||((chainOrder.get(a.slot)?.get(a.signature)??0)-(chainOrder.get(b.slot)?.get(b.signature)??0)));
+ try {
+ // Current token accounts plus accounts discovered in historical transaction metadata (including closed
+ // accounts). A fully orphaned closed token account never referenced by an owner tx remains unknowable.
+ for(const w of wallets)for(const programId of [TOKEN_PROGRAM_ID,TOKEN_2022_PROGRAM_ID]){
+  try {const accounts=await call<{value:{pubkey:string}[]}>("getTokenAccountsByOwner",[w,{programId},{encoding:"base64",commitment:"finalized"}]);for(const a of accounts.value??[])if(isValidPubkey(a.pubkey))scanAccounts.add(a.pubkey);}
+  catch(e){if(String(e).includes("credits"))throw e;accountDiscoveryFailed=true;}
+ }
+ while([...scanAccounts].some(a=>!scanned.has(a))&&!opts.signal.aborted){
+  for(const w of scanAccounts){if(scanned.has(w))continue;let before:string|undefined;while(!opts.signal.aborted){
+   if(max>0&&sigs.size>=max){historyEnded=false;break;}
+   const page=await call<Sig[]>("getSignaturesForAddress",[w,{limit:max>0?Math.min(opts.pageSize,max-sigs.size):opts.pageSize,commitment:"finalized",...(before?{before}:{})}]);
+   progress.pages++;for(const r of page)if(typeof r.signature==="string")sigs.set(r.signature,r);progress.discovered=sigs.size;update();
+   if(page.length===0)break;
+   const last=page.at(-1)?.signature;if(!last||before===last)throw Error("RPC pagination did not advance.");before=last;
+  }scanned.add(w);progress.accounts=scanned.size;if(!historyEnded)break;}
+  // Latest results first so partial coverage is immediately useful.
+  const entries=[...sigs.values()].filter(s=>!loaded.has(s.signature)).sort((a,b)=>b.slot-a.slot);
+  for(let start=0;start<entries.length;start+=opts.batchSize){if(opts.signal.aborted)break;const chunk=entries.slice(start,start+opts.batchSize);
+   const calls=chunk.map(s=>({jsonrpc:"2.0",id:id++,method:"getTransaction",params:[s.signature,{encoding:"jsonParsed",commitment:"finalized",maxSupportedTransactionVersion:1}]}));
+   const res=await req(calls.length===1?calls[0]:calls);const responses=(Array.isArray(res)?res:[res]) as RpcResp<HistoryTx|null>[];
+   if(responses.some(r=>r.error?.code===-32042))throw Error("Holosol credits exhausted. No payment was initiated.");
+   const byId=new Map(responses.map(r=>[r.id,r]));
+   for(const c of calls){const r=byId.get(c.id),sig=String(c.params[0]);loaded.add(sig);if(r?.result?.meta&&r.result.transaction?.signatures?.[0]===sig){const tx=analyzeTx(r.result,wallets);transactions.push(tx);for(const a of tx.ownedAccounts)if(isValidPubkey(a))scanAccounts.add(a);progress.loaded++;}else progress.missing++;}
+   update();opts.onPartial?.(order().slice());
+  }
+  if(!historyEnded)break;
+ }
+ // A multi-address history cannot resolve intra-slot chronology from signature pages alone.
+ // Obtain actual block-signature ordering; if archival metadata is unavailable, don't mark those
+ // trades as precise or use them for basis/replay.
+ const counts=new Map<number,number>();for(const t of transactions)counts.set(t.slot,(counts.get(t.slot)??0)+1);
+ for(const [slot,count] of counts)if(count>1){
+  if(opts.signal.aborted)break;
+  try {const b=await call<{signatures?:string[]}|null>("getBlock",[slot,{commitment:"finalized",transactionDetails:"signatures",rewards:false,maxSupportedTransactionVersion:1}]);if(!b?.signatures)throw Error("No block ordering");const map=new Map(b.signatures.map((x,i)=>[x,i]));if(transactions.filter(t=>t.slot===slot).some(t=>!map.has(t.signature)))throw Error("Incomplete ordering");chainOrder.set(slot,map);}
+  catch{progress.orderUnknown+=count;for(const t of transactions)if(t.slot===slot){t.trade=null;t.replayLegs=[];t.ambiguous=true;}}
+ }
+ order();
+ progress.done=!opts.signal.aborted&&historyEnded&&!accountDiscoveryFailed&&progress.missing===0&&progress.loaded===progress.discovered&&progress.orderUnknown===0;
+ progress.reason=opts.signal.aborted?"Stopped":!historyEnded?"User-selected transaction budget reached":accountDiscoveryFailed?"Some token-account discovery unavailable":progress.missing?"Some transactions unavailable":progress.orderUnknown?"Some same-slot trades have unavailable ordering":undefined;
+ }catch(e){progress.reason=opts.signal.aborted?"Stopped":e instanceof Error?e.message:"RPC failed";}
+ update();return{transactions,progress};
+}
+export const quoteLabel=(mint:string)=>mint===SOL_MINT?"SOL":mint===USDC_MINT?"USDC":mint.slice(0,6)+"…"+mint.slice(-4);

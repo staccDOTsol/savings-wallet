@@ -1,0 +1,20 @@
+// Supply an actual finalized mainnet getTransaction JSON result, never a simulated transaction.
+import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
+import { analyzeTx, summarize, CATALOG } from "../src/core/history-analysis.ts";
+import { parseExtractionShare, extractionHtml, extractionPng } from "../src/worker/extraction-share.ts";
+const file=process.argv[2];
+if(!file)throw Error("Usage: node --experimental-strip-types scripts/verify-extraction-real.mjs FINALIZED_MAINNET_GETTRANSACTION_JSON [png-output]");
+const tx=JSON.parse(await readFile(file,"utf8"));
+const a=tx.transaction.message.accountKeys[0],payer=typeof a==="string"?a:a.pubkey;
+const result=analyzeTx(tx,new Set([payer]));
+assert.equal(result.networkFee,BigInt(tx.meta.fee));
+assert.equal(result.baseFee+result.priorityFee+result.unsplitFee,result.networkFee);
+assert.equal(summarize([result]).totalNetwork,BigInt(tx.meta.fee));
+assert.equal(Object.keys(CATALOG).length,17);assert.equal(Object.values(CATALOG).reduce((n,p)=>n+Object.keys(p.instructions).length,0),377);
+const u=new URL("https://wallet.lping.fun/extraction-party");u.searchParams.set("wallet",payer);u.searchParams.set("card","fees");u.searchParams.set("value",String(tx.meta.fee/1e9));u.searchParams.set("quote","SOL");u.searchParams.set("loaded","1");u.searchParams.set("found","1");
+const share=parseExtractionShare(u);assert(share);
+const png=await extractionPng(share);assert.equal(Buffer.from(png.slice(0,8)).toString("hex"),"89504e470d0a1a0a");assert.equal(Buffer.from(png).readUInt32BE(16),1200);assert.equal(Buffer.from(png).readUInt32BE(20),630);
+const html=extractionHtml(await readFile("dist-pwa/index.html","utf8"),share,"https://wallet.lping.fun");assert(html.includes("og/extraction.png"));assert(html.includes("Rerun to verify"));
+if(process.argv[3])await writeFile(process.argv[3],png);
+console.log(JSON.stringify({signature:result.signature,slot:result.slot,networkFee:result.networkFee.toString(),baseFee:result.baseFee.toString(),priorityFee:result.priorityFee.toString(),programs:result.programs.length,adapterInstructions:377,pngBytes:png.length,shareVerified:true}));

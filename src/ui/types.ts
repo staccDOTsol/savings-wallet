@@ -1,4 +1,4 @@
-export type AppTab = "home" | "xnfts" | "rules" | "send";
+export type AppTab = "home" | "xnfts" | "rules" | "send" | "extraction";
 export type ActiveAccountMode = "swig" | "eoa";
 export type WalletMode = "pwa" | "popup";
 export type TxWireVersion = "legacy" | "v0" | "v1";
