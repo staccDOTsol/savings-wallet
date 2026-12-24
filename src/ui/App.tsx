@@ -358,6 +358,7 @@ export function App({ mode }: AppProps) {
     signature: string;
     slot?: number;
     solscanUrl: string;
+    replacement?: boolean;
     autoSaved?: boolean;
     autoSaveLamports?: string;
     autoSaveReusedPos?: boolean;
@@ -1393,6 +1394,7 @@ export function App({ mode }: AppProps) {
           error?: string;
           result?: {
             directBroadcast?: boolean;
+            replacement?: boolean;
             signature?: string;
             slot?: number;
             solscanUrl?: string;
@@ -1432,6 +1434,7 @@ export function App({ mode }: AppProps) {
             signature: resp.result.signature,
             slot: resp.result.slot,
             solscanUrl: resp.result.solscanUrl ?? `https://solscan.io/tx/${resp.result.signature}`,
+            replacement:resp.result.replacement,
             autoSaved: resp.result.autoSaved,
             autoSaveLamports: resp.result.autoSaveLamports,
             autoSaveReusedPos: resp.result.autoSaveReusedPos,

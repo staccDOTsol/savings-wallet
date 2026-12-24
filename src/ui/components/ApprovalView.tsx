@@ -26,6 +26,7 @@ interface ConfirmedTxInfo {
   signature: string;
   slot?: number;
   solscanUrl: string;
+  replacement?: boolean;
   autoSaved?: boolean;
   autoSaveLamports?: string;
   autoSaveReusedPos?: boolean;
@@ -304,7 +305,7 @@ export function ApprovalView({
         <div className="sw-card-head">
           <div style={{ minWidth: 0 }}>
             <h1 className="sw-card-title" style={{ fontSize: 15 }}>
-              Swig signV2 Confirmed
+              {confirmedTx.replacement ? "Replacement AMM swap confirmed" : "Swig signV2 Confirmed"}
             </h1>
             <div className="sw-row-sub mono" style={{ marginTop: 2 }}>
               {confirmedTx.slot ? `Slot ${confirmedTx.slot.toLocaleString()}` : "Confirmed on Solana"}
@@ -320,7 +321,7 @@ export function ApprovalView({
             </span>
           </div>
           <div className="sw-row-sub">
-            Broadcast directly via Swig PDA (dApp anti-tamper blocks modified return bytes).
+            {confirmedTx.replacement ? "Your reviewed new AMM route confirmed on-chain. The original Jupiter order was not executed." : "Broadcast directly via Swig PDA (dApp anti-tamper blocks modified return bytes)."}
           </div>
           {confirmedTx.autoSaved && (
             <div className="sw-kv">
