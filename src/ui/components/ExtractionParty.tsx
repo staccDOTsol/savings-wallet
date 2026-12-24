@@ -34,9 +34,29 @@ export default function ExtractionParty({wallets:activeWallets,onBack}:{wallets:
   return [...venues].map(([program,v])=>({program,name:v.name,lines:[...v.lines.values()]}));
  },[stats]);
  const mintKey=[...new Set([SOL_MINT,USDC_MINT,...feeByCurrency.map(f=>f.mint),...stats.replay.map(r=>r.mint)])].sort().join(",");
- useEffect(()=>{const c=new AbortController();let active=true;
-  async function refresh(){const all=mintKey.split(",");const batches=Array.from({length:Math.ceil(all.length/30)},(_,i)=>all.slice(i*30,i*30+30));const checks=await Promise.allSettled(batches.map(async b=>{const r=await fetch("/api/extraction-prices?mints="+encodeURIComponent(b.join(",")),{signal:c.signal,cache:"no-store"});if(!r.ok)throw Error("Price feed unavailable");return await r.json() as {prices:Record<string,Mark>};})); if(active)setMarks(Object.assign({},...checks.filter((x):x is PromiseFulfilledResult<{prices:Record<string,Mark>}>=>x.status==="fulfilled").map(x=>x.value.prices)));}
-  void refresh();const interval=setInterval(()=>void refresh(),60_000);return()=>{active=false;clearInterval(interval);c.abort();};},[mintKey]);
+ const wantedMints=useRef<string[]>([]);wantedMints.current=mintKey.split(",");
+ const marksRef=useRef<Record<string,Mark>>({});const refreshPrices=useRef<(()=>void)|null>(null);
+ // New receipts may introduce mints several times per second. Don't abort
+ // valid in-flight price requests or erase already known marks on every
+ // history update. Fetch newly discovered mints and merge each reply.
+ useEffect(()=>{const c=new AbortController();let active=true;const attempting=new Set<string>(),lastTry=new Map<string,number>();
+  const refresh=()=>{
+   const now=Date.now(),needed=wantedMints.current.filter(m=>!attempting.has(m)&&now-(lastTry.get(m)??0)>=60_000&&(!marksRef.current[m]||now-Date.parse(marksRef.current[m].asOf)>=55_000));
+   if(!needed.length)return;
+   const bases=needed.filter(m=>m===SOL_MINT||m===USDC_MINT),other=needed.filter(m=>m!==SOL_MINT&&m!==USDC_MINT);
+   const groups=[...(bases.length?[bases]:[]),...Array.from({length:Math.ceil(other.length/30)},(_,i)=>other.slice(i*30,i*30+30))];
+   for(const b of groups){for(const m of b){attempting.add(m);lastTry.set(m,now);}
+    void (async()=>{try{
+     const r=await fetch("/api/extraction-prices?mints="+encodeURIComponent(b.join(",")),{signal:c.signal,cache:"no-store"});
+     if(!r.ok)return;const x=await r.json() as {prices:Record<string,Mark>};
+     if(active){marksRef.current={...marksRef.current,...x.prices};setMarks(marksRef.current);}
+    }catch{/* Existing valid marks survive transient errors. */}finally{for(const m of b)attempting.delete(m);}})();
+   }
+  };
+  refreshPrices.current=refresh;refresh();const interval=setInterval(refresh,3000);
+  return()=>{active=false;refreshPrices.current=null;clearInterval(interval);c.abort();};
+ },[]);
+ useEffect(()=>{refreshPrices.current?.();},[mintKey]);
  const spotMark=(mint:string)=>{const x=marks[mint];return x&&Number.isFinite(x.usd)&&x.usd>0&&Date.now()-Date.parse(x.asOf)<180000?x:null;};
  const observed=useMemo(()=>{
   const m=new Map<string,{price:number;quote:string;time:number}>();
