@@ -116,7 +116,7 @@ async function lookup(call:Call,origin:string):Promise<Reply>{
    }
    if(cache&&ck){try{const encoded=JSON.stringify(result);if(encoded.length<2*1024*1024)await cache.put(ck,new Response(encoded,{headers:{"content-type":"application/json","cache-control":"public, max-age="+cacheTTL(call.method)}}));}catch{/* no cache dependency */}}
    return {jsonrpc:"2.0",id:call.id,result};
-  }catch(e){attempts.push({provider:endpoint.label,status:"network",outcome:stage+":"+(controller.signal.aborted?"timeout":e instanceof TypeError?"type-error":e instanceof SyntaxError?"invalid-json":"upstream-error")});}finally{clearTimeout(timer);}
+  }catch(e){attempts.push({provider:endpoint.label,status:"network",outcome:stage+":"+(controller.signal.aborted?"timeout":e instanceof TypeError?"type-error:"+e.message.replace(/[^a-zA-Z0-9 .:_-]/g,"?").slice(0,150):e instanceof SyntaxError?"invalid-json":"upstream-error")});}finally{clearTimeout(timer);}
  }
  if(trustedEmpty)return trustedEmpty;
  return {jsonrpc:"2.0",id:call.id,error:{code:-32005,message:"Public mainnet read unavailable or inconclusive; no payment attempted",data:{providers:attempts}}};
