@@ -1,4 +1,5 @@
-import {validateExtractionRpc,readBounded,type ExtractionRpcCall as Call} from './extraction-rpc.ts';
+import {validateExtractionRpc,readBounded,withoutArchiveHints,type ExtractionRpcCall as Call} from './extraction-rpc.ts';
+import {validHolosolExtractionResult} from "./extraction-holosol-rpc.ts";
 const EDGE='https://holosol.xyz/';
 // Transport rather than history-count limits. A Worker isolate has 128 MiB.
 const REQUEST_BYTES=8*1024*1024, RECEIPT_BYTES=24*1024*1024, VERIFIED_CACHE_BYTES=4*1024*1024;
@@ -13,7 +14,7 @@ const activePeers=new Map<string,number>();let activeBytes=0;
 // Budget concurrent parsed input by actual bytes, not number of requests.
 // 128 MiB Worker isolate; keep decoded receipt, cache and stream buffers room.
 function admit(peer:string,bytes:number):(()=>void)|null{const work=Math.max(1024,bytes*4),n=activePeers.get(peer)??0;if(n+work>32*1024*1024||activeBytes+work>64*1024*1024)return null;activePeers.set(peer,n+work);activeBytes+=work;let released=false;return()=>{if(released)return;released=true;activeBytes-=work;const k=(activePeers.get(peer)??work)-work;if(k<=0)activePeers.delete(peer);else activePeers.set(peer,k);};}
-function resultMatches(c:Call,v:unknown):boolean{return obj(v)&&obj(v.meta)&&obj(v.transaction)&&Array.isArray(v.transaction.signatures)&&v.transaction.signatures[0]===c.params[0]&&Number.isSafeInteger(v.slot)&&v.slot>=0;}
+function resultMatches(c:Call,v:unknown):boolean{return obj(v)&&Number.isSafeInteger(v.slot)&&v.slot>=0&&validHolosolExtractionResult(c,v);}
 function sizeError(v:unknown):boolean {return obj(v)&&obj(v.error)&&v.error.code===-32602&&typeof v.error.message==='string'&&/batch.{0,90}(?:max(?:imum)?|limit|exceed|too (?:large|many))|(?:max(?:imum)?|limit|exceed).{0,90}batch/i.test(v.error.message);}
 function safeError(v:unknown):{code:number;message:string}{const code=obj(v)&&Number.isSafeInteger(v.code)?v.code:-32005;return{code,message:code===-32019?'Holosol archive unavailable; coverage unknown':code===-32042?'Holosol credits required; no payment attempted':`Holosol RPC ${code}`};}
 /** Incremental scanner for a top-level JSON array of objects (or singular RPC error).
@@ -48,7 +49,7 @@ async function* upstreamRows(calls:Call[],key:string,signal:AbortSignal):AsyncGe
  if(!response.body)throw new Error('Holosol returned empty response');
  for await(const parsed of streamJsonObjects(response.body,signal)){if(parsed.single&&sizeError(parsed.value)){yield* split();return;}yield parsed.value;}
 }
-async function batchCacheKey(origin:string,calls:Call[]):Promise<Request>{const bytes=enc.encode(JSON.stringify(calls.map(c=>c.params[0])));const h=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));return new Request(origin+'/__extraction_holosol_stream_v1/'+Array.from(h,x=>x.toString(16).padStart(2,'0')).join(''));}
+async function batchCacheKey(origin:string,calls:Call[]):Promise<Request>{const bytes=enc.encode(JSON.stringify(calls.map(c=>withoutArchiveHints(c).params)));const h=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));return new Request(origin+'/__extraction_holosol_stream_v2/'+Array.from(h,x=>x.toString(16).padStart(2,'0')).join(''));}
 export async function handleHolosolExtractionStream(request:Request,key?:string,ctx?:{waitUntil(p:Promise<unknown>):void}):Promise<Response>{
  const origin=new URL(request.url).origin;
  if(request.method!=='POST')return json({error:'Read-only JSON-RPC array POST required'},405,{allow:'POST'});
@@ -58,7 +59,7 @@ export async function handleHolosolExtractionStream(request:Request,key?:string,
  if(Number(request.headers.get('content-length')??0)>REQUEST_BYTES)return json({error:'Request exceeds Worker body envelope; split by transport bytes'},413);
  let raw:unknown;try{raw=JSON.parse(await readBounded(request.body,REQUEST_BYTES));}catch{return json({error:'Invalid JSON or exceeds Worker body envelope'},400);}
  if(!Array.isArray(raw)||!raw.length)return json({error:'Nonempty finalized getTransaction JSON-RPC array required'},400);
- const calls:Call[]=[],callerIds:number[]=[],callerUnique=new Set<number>();for(let i=0;i<raw.length;i++){const c=validateExtractionRpc(raw[i],true);if(!c||c.method!=='getTransaction'||callerUnique.has(c.id))return json({error:'Only finalized jsonParsed getTransaction with unique positive integer IDs'},400);callerIds.push(c.id);callerUnique.add(c.id);calls.push({...c,id:i+1});}
+ const calls:Call[]=[],callerIds:number[]=[],callerUnique=new Set<number>();for(let i=0;i<raw.length;i++){const c=validateExtractionRpc(raw[i],true);if(!c||c.method!=='getTransaction'||callerUnique.has(c.id))return json({error:'Only finalized base64/jsonParsed getTransaction with unique positive integer IDs'},400);callerIds.push(c.id);callerUnique.add(c.id);calls.push({...c,id:i+1});}
  const callerRow=(row:Reply):Reply=>({...row,id:callerIds[row.id-1]});
  const cache=(globalThis.caches as unknown as {default?:Cache}|undefined)?.default;const cacheKey=cache?await batchCacheKey(origin,calls):null;
  if(cache&&cacheKey)try{const hit=await cache.match(cacheKey);if(hit?.body&&hit.headers.get('x-extraction-verified-complete')==='1'){const cached=await readBounded(hit.body,VERIFIED_CACHE_BYTES),rows=cached.trimEnd().split('\n').map(l=>JSON.parse(l));const summary=rows.pop();const ids=new Set<number>();if(summary?.type==='summary'&&summary.complete===true&&summary.expected===calls.length&&rows.length===calls.length&&rows.every(row=>obj(row)&&row.jsonrpc==='2.0'&&Number.isSafeInteger(row.id)&&row.id>=1&&row.id<=calls.length&&!ids.has(row.id)&&ids.add(row.id)&&resultMatches(calls[row.id-1],row.result))){const body=rows.map(row=>JSON.stringify(callerRow(row))).join('\n')+'\n'+JSON.stringify({...summary,cache:'hit'})+'\n';return new Response(body,{headers:{...streamHeaders,'x-extraction-stream-cache':'hit'}});}}}catch{}

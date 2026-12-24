@@ -1,5 +1,5 @@
 import {decodeBase64,encodeBase58} from "../core/codec.ts";
-import {validateExtractionRpc,readBounded,cacheKey,type ExtractionRpcCall as Call} from './extraction-rpc.ts';
+import {validateExtractionRpc,readBounded,cacheKey,withoutArchiveHints,type ExtractionRpcCall as Call} from './extraction-rpc.ts';
 // Dedicated wallet-owned secret, not a public session. Fixed official Holosol
 // machine-client endpoint and documented X-API-Key auth. Never forward caller
 // headers, query strings, payment signatures or arbitrary URLs.
@@ -25,8 +25,9 @@ const GLOBAL_WORK=15000, PEER_WORK=8000;
 const admissionWindows=new Map<string,{start:number;spent:number}>();
 function admitMisses(peer:string,cost:number):boolean {const now=Date.now();for(const [k,v] of admissionWindows)if(now-v.start>=10000)admissionWindows.delete(k);if(admissionWindows.size>4096&&!admissionWindows.has(peer))return false;const global=admissionWindows.get('global')??{start:now,spent:0},local=admissionWindows.get(peer)??{start:now,spent:0};if(global.spent+cost>GLOBAL_WORK||local.spent+cost>PEER_WORK)return false;global.spent+=cost;local.spent+=cost;admissionWindows.set('global',global);admissionWindows.set(peer,local);return true;}
 function enter(peer:string,w:number):()=>void {const p=peerFlight.get(peer)??0;if(w>PEER_WORK)throw new Error('Request exceeds worker processing envelope; split into smaller pages or batches. Total history is not capped.');if(inFlight+w>GLOBAL_WORK||p+w>PEER_WORK)throw new Error('Busy');inFlight+=w;peerFlight.set(peer,p+w);return()=>{inFlight-=w;const left=(peerFlight.get(peer)??w)-w;if(left<=0)peerFlight.delete(peer);else peerFlight.set(peer,left);};}
-function validResult(c:Call,value:unknown):boolean {switch(c.method){case 'getSignaturesForAddress':return Array.isArray(value)&&value.every(v=>object(v)&&typeof v.signature==='string'&&Number.isSafeInteger(v.slot));case 'getTransaction':{
+export function validHolosolExtractionResult(c:Call,value:unknown):boolean {switch(c.method){case 'getSignaturesForAddress':return Array.isArray(value)&&value.every(v=>object(v)&&typeof v.signature==='string'&&Number.isSafeInteger(v.slot));case 'getTransaction':{
  if(!object(value)||!object(value.meta))return false;
+ const expected=(c.params[1] as any).archiveSlotHint;if(expected!==undefined&&(!Number.isSafeInteger(value.slot)||value.slot!==expected))return false;
  if(object(value.transaction)&&Array.isArray(value.transaction.signatures))return value.transaction.signatures[0]===c.params[0];
  if(!Array.isArray(value.transaction)||value.transaction[1]!=="base64"||typeof value.transaction[0]!=="string")return false;
  const m=value.meta;
@@ -62,12 +63,17 @@ async function upstream(calls:Call[],key:string,signal:AbortSignal):Promise<Map<
 // deduplication, and a true empty terminal page. Never silently truncate.
 async function recoverLarge(call:Call,first:Result,key:string,signal:AbortSignal):Promise<Result> {
  if(first.error?.code!==-32602)return first;
+ // An older gateway/leaf may reject an unknown optional hint. Retry the same
+ // authorized read without hints only on explicit invalid parameters; outer
+ // validation still uses the original signature+slot. Do not replay transport,
+ // billing, access, or rate-limit failures.
+ if(call.method==='getTransaction'&&(call.params[1] as any).archiveSlotHint!==undefined){const plain=withoutArchiveHints(call);return (await upstream([plain],key,signal)).get(call.id)??error(call.id,-32005,'Holosol omitted unhinted result');}
  if(call.method==='getSignaturesForAddress'&&first.error.message==='Invalid limit; max 1000'&&Number((call.params[1] as any).limit)>1000){
   const cfg=call.params[1] as Record<string,unknown>,limit=Number(cfg.limit),rows:any[]=[],seen=new Set<string>();let bytes=0;let cursor=cfg.before as string|undefined;
-  while(rows.length<limit){const part:Call={...call,params:[call.params[0],{...cfg,limit:Math.min(1000,limit-rows.length),...(cursor?{before:cursor}:{})}]};const r=(await upstream([part],key,signal)).get(call.id);if(!r||r.error)return r??error(call.id,-32005,'Holosol signature page missing');if(!validResult(part,r.result))return error(call.id,-32005,'Holosol signature page malformed');const page=r.result as any[];if(!page.length)break;for(const x of page)if(!seen.has(x.signature)){seen.add(x.signature);bytes+=JSON.stringify(x).length;if(bytes>MAX_RESPONSE)return error(call.id,-32006,'Holosol response exceeds Worker byte envelope; split page');rows.push(x);}const next=page.at(-1)?.signature;if(!next||next===cursor)return error(call.id,-32005,'Holosol cursor failed to advance');cursor=next;}
+  while(rows.length<limit){const part:Call={...call,params:[call.params[0],{...cfg,limit:Math.min(1000,limit-rows.length),...(cursor?{before:cursor}:{})}]};const r=(await upstream([part],key,signal)).get(call.id);if(!r||r.error)return r??error(call.id,-32005,'Holosol signature page missing');if(!validHolosolExtractionResult(part,r.result))return error(call.id,-32005,'Holosol signature page malformed');const page=r.result as any[];if(!page.length)break;for(const x of page)if(!seen.has(x.signature)){seen.add(x.signature);bytes+=JSON.stringify(x).length;if(bytes>MAX_RESPONSE)return error(call.id,-32006,'Holosol response exceeds Worker byte envelope; split page');rows.push(x);}const next=page.at(-1)?.signature;if(!next||next===cursor)return error(call.id,-32005,'Holosol cursor failed to advance');cursor=next;}
   return{jsonrpc:'2.0',id:call.id,result:rows};
  }
- if(call.method==='getMultipleAccounts'&&(call.params[0] as unknown[]).length>100){const keys=call.params[0] as unknown[],vals:unknown[]=[];let bytes=0;let lastContext:unknown;for(let i=0;i<keys.length;i+=100){const part:Call={...call,params:[keys.slice(i,i+100),call.params[1]]};const r=(await upstream([part],key,signal)).get(call.id);if(!r||r.error)return r??error(call.id,-32005,'Holosol account page missing');if(!validResult(part,r.result))return error(call.id,-32005,'Holosol account page malformed');const v=r.result as {context:unknown;value:unknown[]};bytes+=JSON.stringify(v.value).length;if(bytes>MAX_RESPONSE)return error(call.id,-32006,'Holosol response exceeds Worker byte envelope; split account request');vals.push(...v.value);lastContext=v.context;}return{jsonrpc:'2.0',id:call.id,result:{context:lastContext,value:vals}};}
+ if(call.method==='getMultipleAccounts'&&(call.params[0] as unknown[]).length>100){const keys=call.params[0] as unknown[],vals:unknown[]=[];let bytes=0;let lastContext:unknown;for(let i=0;i<keys.length;i+=100){const part:Call={...call,params:[keys.slice(i,i+100),call.params[1]]};const r=(await upstream([part],key,signal)).get(call.id);if(!r||r.error)return r??error(call.id,-32005,'Holosol account page missing');if(!validHolosolExtractionResult(part,r.result))return error(call.id,-32005,'Holosol account page malformed');const v=r.result as {context:unknown;value:unknown[]};bytes+=JSON.stringify(v.value).length;if(bytes>MAX_RESPONSE)return error(call.id,-32006,'Holosol response exceeds Worker byte envelope; split account request');vals.push(...v.value);lastContext=v.context;}return{jsonrpc:'2.0',id:call.id,result:{context:lastContext,value:vals}};}
  return first;
 }
 export async function handleHolosolExtractionRpc(request:Request,apiKey?:string,ctx?:{waitUntil(p:Promise<unknown>):void}):Promise<Response>{
@@ -88,11 +94,11 @@ export async function handleHolosolExtractionRpc(request:Request,apiKey?:string,
   const cache=(globalThis.caches as unknown as {default?:Cache}|undefined)?.default;const found=new Map<number,Result>(),misses:Call[]=[];const keys=new Map<number,Request>(); const cacheWrites:Array<{key:Request;encoded:string;ttl:number}>=[];
   // Cache by method+normalized parameters, independently from public fallback;
   // avoid one upstream request per hit. Bounded groups protect cache I/O.
-  for(let i=0;i<valid.length;i+=16)await Promise.all(valid.slice(i,i+16).map(async c=>{const ck=await cacheKey(c,origin,'__extraction_holosol_cache_v1');keys.set(c.id,ck);if(cache)try{const hit=await cache.match(ck);if(hit){const v=await hit.json();if(validResult(c,v)){found.set(c.id,{jsonrpc:'2.0',id:c.id,result:v});return;}}
+  for(let i=0;i<valid.length;i+=16)await Promise.all(valid.slice(i,i+16).map(async c=>{const ck=await cacheKey(c,origin,'__extraction_holosol_cache_v1');keys.set(c.id,ck);if(cache)try{const hit=await cache.match(ck);if(hit){const v=await hit.json();if(validHolosolExtractionResult(c,v)){found.set(c.id,{jsonrpc:'2.0',id:c.id,result:v});return;}}
  if(c.method==='getTransaction'&&(c.params[1] as any).encoding==='base64'&&request.headers.get('x-extraction-accept-cached-parsed')==='1'){
   const parsed={...c,params:[c.params[0],{...(c.params[1] as any),encoding:'jsonParsed'}]};
   const old=await cache.match(await cacheKey(parsed,origin,'__extraction_holosol_cache_v1'));
-  if(old){const v=await old.json();if(validResult(parsed,v)){found.set(c.id,{jsonrpc:'2.0',id:c.id,result:v});return;}}
+  if(old){const v=await old.json();if(validHolosolExtractionResult(parsed,v)){found.set(c.id,{jsonrpc:'2.0',id:c.id,result:v});return;}}
  }
  }catch{}misses.push(c);}));
   let upstreamHits=0;if(misses.length){if(!admitMisses(peer,misses.reduce((sum,c)=>sum+work(c),0)))return reply({error:'Holosol wallet cache is busy; retry the same page shortly. Total history is not capped.'},429,{'retry-after':'2'});// Holosol x402.ts native path switches to per-item HTTP fan-out above
@@ -108,7 +114,7 @@ export async function handleHolosolExtractionRpc(request:Request,apiKey?:string,
    else if(groups[i].every(c=>c.method==='getTransaction')&&!/credential rejected|credit required/.test(String(outcome.reason))){for(const c of groups[i])r.set(c.id,error(c.id,-32019,'Archived receipt not yet available; retry missing receipt'));}
    else throw outcome.reason;
   }
-  upstreamHits=misses.length;for(const c of misses){let v=r.get(c.id)??error(c.id,-32005,'Holosol omitted result');if(v.error)v=await recoverLarge(c,v,apiKey,controller.signal);if(!v.error&&!validResult(c,v.result))v=error(c.id,-32019,'Holosol result absent/malformed; coverage unknown');found.set(c.id,v);if(!v.error&&cache){const encoded=JSON.stringify(v.result);if(encoded.length<8*1024*1024)cacheWrites.push({key:keys.get(c.id)!,encoded,ttl:cacheTTL(c)});}}}
+  upstreamHits=misses.length;for(const c of misses){let v=r.get(c.id)??error(c.id,-32005,'Holosol omitted result');if(v.error)v=await recoverLarge(c,v,apiKey,controller.signal);if(!v.error&&!validHolosolExtractionResult(c,v.result))v=error(c.id,-32019,'Holosol result absent/malformed; coverage unknown');found.set(c.id,v);if(!v.error&&cache){const encoded=JSON.stringify(v.result);if(encoded.length<8*1024*1024)cacheWrites.push({key:keys.get(c.id)!,encoded,ttl:cacheTTL(c)});}}}
   if(cache&&cacheWrites.length){const store=async()=>{for(let i=0;i<cacheWrites.length;i+=8)await Promise.allSettled(cacheWrites.slice(i,i+8).map(w=>cache.put(w.key,new Response(w.encoded,{headers:{'content-type':'application/json','cache-control':'public, max-age='+w.ttl}}))));};if(ctx)ctx.waitUntil(store());else await store();}
   const ordered=valid.map(c=>found.get(c.id)??error(c.id,-32005,'Holosol omitted result'));const encoded=JSON.stringify(batch?ordered:ordered[0]);if(new TextEncoder().encode(encoded).length>MAX_RESPONSE)return reply({error:'Response exceeds Worker byte envelope; split page or batch'},413);
   return new Response(encoded,{headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','x-extraction-provider':'holosol-owner-cache','x-extraction-cache-hits':String(valid.length-upstreamHits),'x-extraction-upstream-reads':String(upstreamHits)}});

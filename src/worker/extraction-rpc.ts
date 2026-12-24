@@ -39,8 +39,10 @@ function normalize(raw:unknown,holosol=false):Call|null{
       if(!pub(p[0])||!keysOnly(o,["limit","before","commitment"])||!range(o.limit,1,holosol?Number.MAX_SAFE_INTEGER:1000)||(o.before!==undefined&&!sig(o.before))||o.commitment!=="finalized")return null;
       params=[p[0],{limit:o.limit,commitment:"finalized",...(o.before?{before:o.before}:{})}];break;
     case "getTransaction":
-      if(!sig(p[0])||!keysOnly(o,["encoding","commitment","maxSupportedTransactionVersion"])||(o.encoding!=="jsonParsed"&&!(holosol&&o.encoding==="base64"))||o.commitment!=="finalized"||o.maxSupportedTransactionVersion!==1)return null;
-      params=[p[0],{encoding:o.encoding,commitment:"finalized",maxSupportedTransactionVersion:1}];break;
+      if(!sig(p[0])||!keysOnly(o,["encoding","commitment","maxSupportedTransactionVersion",...(holosol?["archiveSlotHint","archiveAddressHint"]:[])])||(o.encoding!=="jsonParsed"&&!(holosol&&o.encoding==="base64"))||o.commitment!=="finalized"||o.maxSupportedTransactionVersion!==1)return null;
+      {const hinted=Object.hasOwn(o,"archiveSlotHint")||Object.hasOwn(o,"archiveAddressHint");
+       if(hinted&&(!holosol||o.encoding!=="base64"||!range(o.archiveSlotHint,0,Number.MAX_SAFE_INTEGER)||!pub(o.archiveAddressHint)))return null;
+       params=[p[0],{encoding:o.encoding,commitment:"finalized",maxSupportedTransactionVersion:1,...(hinted?{archiveSlotHint:o.archiveSlotHint,archiveAddressHint:o.archiveAddressHint}:{})}];}break;
     case "getBlock":
       if(!range(p[0],0,Number.MAX_SAFE_INTEGER)||!keysOnly(o,["commitment","transactionDetails","rewards","maxSupportedTransactionVersion"])||o.commitment!=="finalized"||o.transactionDetails!=="signatures"||o.rewards!==false||o.maxSupportedTransactionVersion!==1)return null;
       params=[p[0],{commitment:"finalized",transactionDetails:"signatures",rewards:false,maxSupportedTransactionVersion:1}];break;
@@ -74,8 +76,15 @@ function rate(ip:string,n:number):boolean{
  if(windows.size>2048)for(const [k,v] of windows){if(now-v.start>=10000||windows.size>2048)windows.delete(k);else break;}
  if(old.used+n>48)return false;old.used+=n;return true;
 }
+// Hints affect routing, not the immutable receipt identity. Cache hits are still
+// validated against the original caller's signature and expected slot.
+export function withoutArchiveHints(call:Call):Call{
+ if(call.method!=="getTransaction"||!obj(call.params[1]))return call;
+ const {archiveSlotHint:_,archiveAddressHint:__,...cfg}=call.params[1];
+ return {...call,params:[call.params[0],cfg]};
+}
 export async function cacheKey(call:Call,origin:string,namespace="__extraction_cache"):Promise<Request>{
- const data=new TextEncoder().encode(JSON.stringify([call.method,call.params]));
+ const data=new TextEncoder().encode(JSON.stringify([call.method,withoutArchiveHints(call).params]));
  const hash=new Uint8Array(await crypto.subtle.digest("SHA-256",data));
  const hex=Array.from(hash).map(n=>n.toString(16).padStart(2,"0")).join("");
  return new Request(origin+"/"+namespace+"/"+hex);

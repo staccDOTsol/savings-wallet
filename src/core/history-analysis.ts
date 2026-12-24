@@ -279,7 +279,7 @@ export function summarize(txs:TxAnalysis[],bps=45):HistorySummary{
 
 export type ScanProgress={source:string;discovered:number;loaded:number;missing:number;pages:number;accounts:number;orderUnknown:number;done:boolean;reason?:string;detail?:string;restored?:number};
 type RpcResp<T>={id:number;result?:T;error?:{code:number;message:string;data?:{providers?:Array<{provider:string;status:number|string;rpcCode?:number;outcome?:string}>}}};
-type Sig={signature:string;slot:number;blockTime:number|null};
+type Sig={signature:string;slot:number;blockTime:number|null;archiveAddress?:string};
 export function validateHolosolEndpoint(endpoint:string){const u=new URL(endpoint);if(u.protocol!=="https:"||u.username||u.password||u.search||u.hash||!["holosol.xyz","rpc.holosol.xyz"].includes(u.hostname)||!(u.pathname==="/"||u.pathname==="/rpc"||/^\/s\/[A-Za-z0-9_-]{8,128}$/.test(u.pathname)))throw Error("Enter a Holosol HTTPS RPC URL or existing prepaid session URL.");return u.href;}
 export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:string;pageSize:number;batchSize:number;maxTransactions:number;signal:AbortSignal;onProgress:(p:ScanProgress)=>void;onPartial?:(txs:TxAnalysis[])=>void;allowPublicFallback?:boolean;provider?:"holosol"|"owned"|"public";authKind?:"prepaid"|"fleet"}):Promise<{transactions:TxAnalysis[];progress:ScanProgress}>{
  const publicRpc=opts.provider==="public",ownedRpc=opts.provider==="owned";
@@ -329,8 +329,8 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  type ReceiptCall={jsonrpc:string;id:number;method:string;params:unknown[]};
  const consumeReceipts=async(calls:ReceiptCall[],responses:RpcResp<HistoryTx|null>[])=>{
    if(responses.some(r=>r.error?.code===-32042))throw Error("Holosol credits exhausted. No payment was initiated.");
-   const inputById=new Map(calls.map(c=>[c.id,String(c.params[0])]));
-   responses=responses.map(r=>r.error?r:{...r,result:normalizeHistoryReceipt(r.result,inputById.get(r.id)??"")});
+   const inputById=new Map(calls.map(c=>[c.id,c]));
+   responses=responses.map(r=>{if(r.error)return r;const c=inputById.get(r.id);const value=normalizeHistoryReceipt(r.result,String(c?.params[0]??""));const expected=ownedRpc?sigs.get(String(c?.params[0]??""))?.slot:undefined;return {...r,result:expected!==undefined&&value?.slot!==expected?null:value};});
    const byId=new Map(responses.map(r=>[r.id,r]));
    // Hydrate only missing known token-mint decimals, using Holosol's any-size ordered
    // getMultipleAccounts rather than a hardcoded Agave 100 limit.
@@ -370,7 +370,7 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
   let target=ownedRpc?Math.min(8,transportMax(windowSize)):1,nextOffset=0,keyCounter=0,observedThrottle=throttleEpoch;
   const active=new Map<number,{promise:Promise<Work>;size:number}>();
   const launch=(part:Sig[])=>{
-   const key=keyCounter++,calls=part.map(x=>({jsonrpc:"2.0",id:id++,method:"getTransaction",params:[x.signature,{encoding,commitment:"finalized",maxSupportedTransactionVersion:1}]}));
+   const key=keyCounter++,calls=part.map(x=>({jsonrpc:"2.0",id:id++,method:"getTransaction",params:[x.signature,{encoding,commitment:"finalized",maxSupportedTransactionVersion:1,...(ownedRpc&&encoding==="base64"&&Number.isSafeInteger(x.slot)&&x.slot>=0&&x.archiveAddress&&isValidPubkey(x.archiveAddress)?{archiveSlotHint:x.slot,archiveAddressHint:x.archiveAddress}:{})}]}));
    const epoch=throttleEpoch,t0=performance.now();
    const promise=(async()=>{try{const res=await req(calls.length===1?calls[0]:calls);return{calls,responses:(Array.isArray(res)?res:[res]) as RpcResp<HistoryTx|null>[],epoch,elapsed:performance.now()-t0,key};}catch(e){return{calls,responses:[],epoch,elapsed:performance.now()-t0,key,failure:e instanceof Error?e.message:String(e)};}})();
    active.set(key,{promise,size:part.length});
@@ -464,7 +464,9 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
   touched.add(w);progress.accounts=touched.size;progress.pages++;
   let restoredThisPage=0;
   for(const r of page)if(typeof r.signature==="string"){
-   sigs.set(r.signature,r);
+   const previous=sigs.get(r.signature);
+   if(ownedRpc&&previous&&previous.slot!==r.slot)throw Error("RPC returned conflicting finalized slots for one signature.");
+   sigs.set(r.signature,{...r,archiveAddress:w});
    const cached=cachedCandidates.get(r.signature);if(cached&&cached.slot===r.slot&&restoreTx(cached)){restoredThisPage++;cachedCandidates.delete(r.signature);}
   }
   if(restoredThisPage){progress.restored=(progress.restored??0)+restoredThisPage;progress.loaded=loaded.size;}
