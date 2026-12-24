@@ -1,3 +1,4 @@
+import {decodeBase64,encodeBase58} from "../core/codec.ts";
 import {validateExtractionRpc,readBounded,cacheKey,type ExtractionRpcCall as Call} from './extraction-rpc.ts';
 // Dedicated wallet-owned secret, not a public session. Fixed official Holosol
 // machine-client endpoint and documented X-API-Key auth. Never forward caller
@@ -24,7 +25,17 @@ const GLOBAL_WORK=15000, PEER_WORK=8000;
 const admissionWindows=new Map<string,{start:number;spent:number}>();
 function admitMisses(peer:string,cost:number):boolean {const now=Date.now();for(const [k,v] of admissionWindows)if(now-v.start>=10000)admissionWindows.delete(k);if(admissionWindows.size>4096&&!admissionWindows.has(peer))return false;const global=admissionWindows.get('global')??{start:now,spent:0},local=admissionWindows.get(peer)??{start:now,spent:0};if(global.spent+cost>GLOBAL_WORK||local.spent+cost>PEER_WORK)return false;global.spent+=cost;local.spent+=cost;admissionWindows.set('global',global);admissionWindows.set(peer,local);return true;}
 function enter(peer:string,w:number):()=>void {const p=peerFlight.get(peer)??0;if(w>PEER_WORK)throw new Error('Request exceeds worker processing envelope; split into smaller pages or batches. Total history is not capped.');if(inFlight+w>GLOBAL_WORK||p+w>PEER_WORK)throw new Error('Busy');inFlight+=w;peerFlight.set(peer,p+w);return()=>{inFlight-=w;const left=(peerFlight.get(peer)??w)-w;if(left<=0)peerFlight.delete(peer);else peerFlight.set(peer,left);};}
-function validResult(c:Call,value:unknown):boolean {switch(c.method){case 'getSignaturesForAddress':return Array.isArray(value)&&value.every(v=>object(v)&&typeof v.signature==='string'&&Number.isSafeInteger(v.slot));case 'getTransaction':return object(value)&&object(value.meta)&&object(value.transaction)&&Array.isArray(value.transaction.signatures)&&value.transaction.signatures[0]===c.params[0];case 'getBlock':return object(value)&&Array.isArray(value.signatures);case 'getMultipleAccounts':return object(value)&&Array.isArray(value.value)&&value.value.length===(c.params[0] as unknown[]).length;case 'getTokenAccountsByOwner':return object(value)&&Array.isArray(value.value);default:return false;}}
+function validResult(c:Call,value:unknown):boolean {switch(c.method){case 'getSignaturesForAddress':return Array.isArray(value)&&value.every(v=>object(v)&&typeof v.signature==='string'&&Number.isSafeInteger(v.slot));case 'getTransaction':{
+ if(!object(value)||!object(value.meta))return false;
+ if(object(value.transaction)&&Array.isArray(value.transaction.signatures))return value.transaction.signatures[0]===c.params[0];
+ if(!Array.isArray(value.transaction)||value.transaction[1]!=="base64"||typeof value.transaction[0]!=="string")return false;
+ const m=value.meta;
+ if(!Array.isArray(m.preBalances)||!Array.isArray(m.postBalances)||!Array.isArray(m.preTokenBalances)||!Array.isArray(m.postTokenBalances)||!Object.hasOwn(m,"innerInstructions")||!Object.hasOwn(m,"logMessages"))return false;
+ try{const wire=decodeBase64(value.transaction[0]);let off=1;
+ if(wire[0]===0x81){const n=wire[1];if(!n||wire.length<64*n+42)return false;off=wire.length-n*64;}
+ else {let n=wire[0]&127,shift=7;while(wire[off-1]&128){if(off>=3||off>=wire.length)return false;n|=(wire[off]&127)<<shift;shift+=7;off++;}if(!n||off+n*64>=wire.length)return false;}
+ return encodeBase58(wire.slice(off,off+64))===c.params[0];}catch{return false;}
+ }case 'getBlock':return object(value)&&Array.isArray(value.signatures);case 'getMultipleAccounts':return object(value)&&Array.isArray(value.value)&&value.value.length===(c.params[0] as unknown[]).length;case 'getTokenAccountsByOwner':return object(value)&&Array.isArray(value.value);default:return false;}}
 async function upstream(calls:Call[],key:string,signal:AbortSignal):Promise<Map<number,Result>> {
  const large=calls.some(c=>c.method==='getSignaturesForAddress'&&Number((c.params[1] as any).limit)>1000||c.method==='getMultipleAccounts'&&(c.params[0] as any[]).length>100);
  const options={method:'POST',headers:{'content-type':'application/json','accept':'application/json','x-api-key':key,'user-agent':'Savings-Wallet/Extraction-Party'},body:JSON.stringify(calls.length===1?calls[0]:calls),signal,redirect:'manual' as const};
@@ -77,7 +88,13 @@ export async function handleHolosolExtractionRpc(request:Request,apiKey?:string,
   const cache=(globalThis.caches as unknown as {default?:Cache}|undefined)?.default;const found=new Map<number,Result>(),misses:Call[]=[];const keys=new Map<number,Request>(); const cacheWrites:Array<{key:Request;encoded:string;ttl:number}>=[];
   // Cache by method+normalized parameters, independently from public fallback;
   // avoid one upstream request per hit. Bounded groups protect cache I/O.
-  for(let i=0;i<valid.length;i+=16)await Promise.all(valid.slice(i,i+16).map(async c=>{const ck=await cacheKey(c,origin,'__extraction_holosol_cache_v1');keys.set(c.id,ck);if(cache)try{const hit=await cache.match(ck);if(hit){const v=await hit.json();if(validResult(c,v)){found.set(c.id,{jsonrpc:'2.0',id:c.id,result:v});return;}}}catch{}misses.push(c);}));
+  for(let i=0;i<valid.length;i+=16)await Promise.all(valid.slice(i,i+16).map(async c=>{const ck=await cacheKey(c,origin,'__extraction_holosol_cache_v1');keys.set(c.id,ck);if(cache)try{const hit=await cache.match(ck);if(hit){const v=await hit.json();if(validResult(c,v)){found.set(c.id,{jsonrpc:'2.0',id:c.id,result:v});return;}}
+ if(c.method==='getTransaction'&&(c.params[1] as any).encoding==='base64'&&request.headers.get('x-extraction-accept-cached-parsed')==='1'){
+  const parsed={...c,params:[c.params[0],{...(c.params[1] as any),encoding:'jsonParsed'}]};
+  const old=await cache.match(await cacheKey(parsed,origin,'__extraction_holosol_cache_v1'));
+  if(old){const v=await old.json();if(validResult(parsed,v)){found.set(c.id,{jsonrpc:'2.0',id:c.id,result:v});return;}}
+ }
+ }catch{}misses.push(c);}));
   let upstreamHits=0;if(misses.length){if(!admitMisses(peer,misses.reduce((sum,c)=>sum+work(c),0)))return reply({error:'Holosol wallet cache is busy; retry the same page shortly. Total history is not capped.'},429,{'retry-after':'2'});// Holosol x402.ts native path switches to per-item HTTP fan-out above
   // 100 calls. Keep *cold transaction misses* on native batch transport
   // and merge independent results, not a whole-page success/fail gate.

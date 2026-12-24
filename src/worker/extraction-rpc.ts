@@ -39,8 +39,8 @@ function normalize(raw:unknown,holosol=false):Call|null{
       if(!pub(p[0])||!keysOnly(o,["limit","before","commitment"])||!range(o.limit,1,holosol?Number.MAX_SAFE_INTEGER:1000)||(o.before!==undefined&&!sig(o.before))||o.commitment!=="finalized")return null;
       params=[p[0],{limit:o.limit,commitment:"finalized",...(o.before?{before:o.before}:{})}];break;
     case "getTransaction":
-      if(!sig(p[0])||!keysOnly(o,["encoding","commitment","maxSupportedTransactionVersion"])||o.encoding!=="jsonParsed"||o.commitment!=="finalized"||o.maxSupportedTransactionVersion!==1)return null;
-      params=[p[0],{encoding:"jsonParsed",commitment:"finalized",maxSupportedTransactionVersion:1}];break;
+      if(!sig(p[0])||!keysOnly(o,["encoding","commitment","maxSupportedTransactionVersion"])||(o.encoding!=="jsonParsed"&&!(holosol&&o.encoding==="base64"))||o.commitment!=="finalized"||o.maxSupportedTransactionVersion!==1)return null;
+      params=[p[0],{encoding:o.encoding,commitment:"finalized",maxSupportedTransactionVersion:1}];break;
     case "getBlock":
       if(!range(p[0],0,Number.MAX_SAFE_INTEGER)||!keysOnly(o,["commitment","transactionDetails","rewards","maxSupportedTransactionVersion"])||o.commitment!=="finalized"||o.transactionDetails!=="signatures"||o.rewards!==false||o.maxSupportedTransactionVersion!==1)return null;
       params=[p[0],{commitment:"finalized",transactionDetails:"signatures",rewards:false,maxSupportedTransactionVersion:1}];break;

@@ -1,3 +1,4 @@
+import {normalizeHistoryReceipt} from "./extraction-wire-history.ts";
 import {loadLocalReceipts,saveLocalReceipts,receiptScope} from "./extraction-local-cache.ts";
 import { decodeBase58, decodeBase64, encodeBase58, SOL_MINT, USDC_MINT, COMPUTE_BUDGET_PROGRAM_ID, SYSTEM_PROGRAM_ID, LP_ZAP_PROGRAM_ID, isValidPubkey, TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from "./codec.ts";
 import { VIXEN_CATALOG } from "./vixen-catalog.ts";
@@ -262,7 +263,7 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  const wallets=new Set(opts.wallets);let id=1,throttleEpoch=0;
  const req=async(body:unknown):Promise<unknown>=>{
   for(let attempt=0;;attempt++){
-   const r=await fetch(rpc,{method:"POST",headers:{"content-type":"application/json",...(!publicRpc&&!ownedRpc&&opts.apiKey?(opts.authKind==="fleet"?{"x-api-key":opts.apiKey}:opts.apiKey.startsWith("hs_")?{authorization:"Bearer "+opts.apiKey}:{"x-holosol-session":opts.apiKey}):{})},body:JSON.stringify(body),signal:opts.signal,referrerPolicy:"no-referrer",cache:"no-store",redirect:"error"});
+   const r=await fetch(rpc,{method:"POST",headers:{"content-type":"application/json",...(ownedRpc?{"x-extraction-accept-cached-parsed":"1"}:{}),...(!publicRpc&&!ownedRpc&&opts.apiKey?(opts.authKind==="fleet"?{"x-api-key":opts.apiKey}:opts.apiKey.startsWith("hs_")?{authorization:"Bearer "+opts.apiKey}:{"x-holosol-session":opts.apiKey}):{})},body:JSON.stringify(body),signal:opts.signal,referrerPolicy:"no-referrer",cache:"no-store",redirect:"error"});
    if((publicRpc||ownedRpc)&&r.status===429){throttleEpoch++;const wait=Math.max(1000,(Number(r.headers.get("retry-after"))||2)*1000);progress.detail="Upstream busy; retrying after "+Math.ceil(wait/1000)+"s. Existing receipts retained.";update();await new Promise<void>((resolve,reject)=>{const t=setTimeout(()=>{opts.signal.removeEventListener("abort",abort);resolve();},wait);const abort=()=>{clearTimeout(t);reject(new Error("Stopped"));};opts.signal.addEventListener("abort",abort,{once:true});if(opts.signal.aborted)abort();});continue;}
    // A transport-size rejection is not a data limit: split only the rejected batch.
    if((r.status===413||ownedRpc&&(r.status===502||r.status===504))&&Array.isArray(body)&&body.length>1){throttleEpoch++;progress.detail="Upstream transport limit; subdividing the affected receipt batch.";update();const half=Math.ceil(body.length/2);const left=await req(body.slice(0,half)),right=await req(body.slice(half));return [...(Array.isArray(left)?left:[left]),...(Array.isArray(right)?right:[right])];}
@@ -296,12 +297,14 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  const max=opts.maxTransactions;const pageSize=publicRpc?Math.min(opts.pageSize,1000):opts.pageSize,batchSize=publicRpc?Math.min(opts.batchSize,5):opts.batchSize;let historyEnded=true, accountDiscoveryFailed=false;
  const scanAccounts=new Set(wallets), scanned=new Set<string>(), touched=new Set<string>(), cursors=new Map<string,string>(), loaded=new Set<string>();
  const attempted=new Set<string>(),retried=new Set<string>();
- const localScope=ownedRpc&&max===0?receiptScope(wallets):null;
+ const localScope=ownedRpc?receiptScope(wallets):null;
  const chainOrder=new Map<number,Map<string,number>>();const mintDecimals=new Map<string,number>(),triedMints=new Set<string>();
  const order=()=>transactions.sort((a,b)=>a.slot-b.slot||((chainOrder.get(a.slot)?.get(a.signature)??0)-(chainOrder.get(b.slot)?.get(b.signature)??0)));
  type ReceiptCall={jsonrpc:string;id:number;method:string;params:unknown[]};
  const consumeReceipts=async(calls:ReceiptCall[],responses:RpcResp<HistoryTx|null>[])=>{
    if(responses.some(r=>r.error?.code===-32042))throw Error("Holosol credits exhausted. No payment was initiated.");
+   const inputById=new Map(calls.map(c=>[c.id,String(c.params[0])]));
+   responses=responses.map(r=>r.error?r:{...r,result:normalizeHistoryReceipt(r.result,inputById.get(r.id)??"")});
    const byId=new Map(responses.map(r=>[r.id,r]));
    // Hydrate only missing known token-mint decimals, using Holosol's any-size ordered
    // getMultipleAccounts rather than a hardcoded Agave 100 limit.
@@ -322,7 +325,7 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
    progress.missing=sigs.size-loaded.size;update();opts.onPartial?.(order().slice());
    if(localScope&&newlyAnalyzed.length)await saveLocalReceipts(localScope,newlyAnalyzed);
  };
- const fetchEntries=async(entries:Sig[])=>{
+ const fetchEntries=async(entries:Sig[],encoding: "base64"|"jsonParsed"=ownedRpc?"base64":"jsonParsed")=>{
   if(!entries.length)return;
   // The upstream large JSON array is buffered before it becomes readable,
   // so one 10k stream can show no results for a long time. Use parallel
@@ -331,7 +334,7 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
   // Fallback per-receipt cache does two Cache API operations per item.
   // Cloudflare Workers Paid permits 1000 shared cache/subrequest calls per
   // invocation. Leave the upstream read itself room; this is transport-only.
-  const fallbackBatch=ownedRpc?Math.min(batchSize,Math.floor(1000/(2+2/100))-1):batchSize;
+  const fallbackBatch=ownedRpc?Math.min(batchSize,Math.floor(1000/(3+2/100))-1):batchSize;
   // Adapt individual request sizes from observed latency instead of assuming
   // that the biggest physically allowable batch is the fastest cold request.
   // Provider-native batches avoid >100-request per-item HTTP fanout; eight concurrent requests previously delivered 1024
@@ -341,7 +344,7 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
   let target=ownedRpc?Math.min(8,transportMax(windowSize)):1,nextOffset=0,keyCounter=0,observedThrottle=throttleEpoch;
   const active=new Map<number,{promise:Promise<Work>;size:number}>();
   const launch=(part:Sig[])=>{
-   const key=keyCounter++,calls=part.map(x=>({jsonrpc:"2.0",id:id++,method:"getTransaction",params:[x.signature,{encoding:"jsonParsed",commitment:"finalized",maxSupportedTransactionVersion:1}]}));
+   const key=keyCounter++,calls=part.map(x=>({jsonrpc:"2.0",id:id++,method:"getTransaction",params:[x.signature,{encoding,commitment:"finalized",maxSupportedTransactionVersion:1}]}));
    const epoch=throttleEpoch,t0=performance.now();
    const promise=(async()=>{try{const res=await req(calls.length===1?calls[0]:calls);return{calls,responses:(Array.isArray(res)?res:[res]) as RpcResp<HistoryTx|null>[],epoch,elapsed:performance.now()-t0,key};}catch(e){return{calls,responses:[],epoch,elapsed:performance.now()-t0,key,failure:e instanceof Error?e.message:String(e)};}})();
    active.set(key,{promise,size:part.length});
@@ -362,7 +365,7 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
    if(work.failure&&/credits required|credits exhausted|HTTP 40[123]|HTTP 503/.test(work.failure))throw Error(work.failure);
    if(opts.signal.aborted)break;
    await consumeReceipts(calls,responses);
-   const validCount=responses.filter(r=>!!r.result?.meta).length;
+   const validCount=calls.filter(c=>loaded.has(String(c.params[0]))).length;
    const constrained=work.failure||throttleEpoch!==observedThrottle||validCount<calls.length;
    if(ownedRpc){
     if(constrained){target=Math.max(1,Math.floor(target/2));windowSize=Math.max(1,Math.floor(windowSize/2));observedThrottle=throttleEpoch;}
@@ -378,7 +381,7 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  };
 
  try {
- if(localScope){
+ if(localScope&&max===0){
   progress.detail="Restoring verified local receipts, then checking current signatures.";update();
   const restored=await loadLocalReceipts(localScope);
   if(!opts.signal.aborted&&restored.length){
@@ -415,7 +418,7 @@ export async function scanHistory(opts:{wallets:string[];rpc:string;apiKey?:stri
  // Retry only missing receipts, never replay already successful responses. A
  // recovered receipt may discover another token account; enumerate its pages.
  const retry=[...sigs.values()].filter(x=>!loaded.has(x.signature)&&!retried.has(x.signature));
- retry.forEach(x=>retried.add(x.signature));if(retry.length&&!opts.signal.aborted)await fetchEntries(retry);
+ retry.forEach(x=>retried.add(x.signature));if(retry.length&&!opts.signal.aborted)await fetchEntries(retry,"jsonParsed");
  }while(historyEnded&&!opts.signal.aborted&&[...scanAccounts].some(a=>!scanned.has(a)));
  progress.missing=sigs.size-loaded.size;
  // A multi-address history cannot resolve intra-slot chronology from signature pages alone.
