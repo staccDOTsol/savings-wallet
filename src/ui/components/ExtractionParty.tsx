@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CATALOG, CATALOG_SOURCE, BUILT_INS, scanHistory, summarize, quoteLabel, type TxAnalysis, type ScanProgress } from "../../core/history-analysis.ts";
 import { SOL_MINT, USDC_MINT, isValidPubkey } from "../../core/codec.ts";
 import "../../ui/styles/extraction.css";
@@ -12,12 +12,12 @@ function safeDownload(name:string,body:string,type:string){const a=document.crea
 export default function ExtractionParty({wallets:activeWallets,onBack}:{wallets:string[];onBack:()=>void}){
  const [walletInput,setWalletInput]=useState(getPublicWallets()||activeWallets.filter(Boolean).join(", "));
  const [rpc,setRpc]=useState("https://holosol.xyz/rpc"),[apiKey,setApiKey]=useState("");const [fallback,setFallback]=useState(true),[authKind,setAuthKind]=useState<"prepaid"|"fleet">("prepaid");
- const [limit,setLimit]=useState(10000),[page,setPage]=useState(10000),[batch,setBatch]=useState(128),[bps,setBps]=useState(45);
+ const [limit,setLimit]=useState(()=>getPublicWallets()?100:10000),[page,setPage]=useState(10000),[batch,setBatch]=useState(128),[bps,setBps]=useState(45);
  const [txs,setTxs]=useState<TxAnalysis[]>([]),[progress,setProgress]=useState(initial),[busy,setBusy]=useState(false),[started,setStarted]=useState(false);
  const [error,setError]=useState(""),[copy,setCopy]=useState(""),[shareWallets,setShareWallets]=useState<string[]>([]);
  const shared=(new URL(location.href)).searchParams;const publicShareParams=new URLSearchParams();for(const k of ["wallet","card","value","quote","loaded","found","from","to"]){const v=shared.get(k);if(v!==null)publicShareParams.set(k,v);}
  const [showRows,setShowRows]=useState(false),[showCatalog,setShowCatalog]=useState(false);
- const ctl=useRef<AbortController|null>(null);
+ const ctl=useRef<AbortController|null>(null);const autoStarted=useRef(false);
  const stats=useMemo(()=>summarize(txs,bps),[txs,bps]);
  const feeByCurrency=useMemo(()=>{const m=new Map<string,{mint:string;decimals:number;amount:bigint}>();const add=(mint:string,decimals:number,amount:bigint)=>{const old=m.get(mint);m.set(mint,{mint,decimals,amount:(old?.amount??0n)+amount});};add(SOL_MINT,9,stats.totalNetwork+stats.tips);for(const f of stats.fees)add(f.mint,f.decimals,f.amount);return [...m.values()];},[stats]);
  const venueFees=useMemo(()=>{const m=new Map<string,{program:string;mint:string;decimals:number;amount:bigint}>();for(const f of stats.fees){const k=f.program+":"+f.mint+":"+f.category;const old=m.get(k);m.set(k,{program:(CATALOG[f.program]?.name??f.program)+" · "+f.category,mint:f.mint,decimals:f.decimals,amount:(old?.amount??0n)+f.amount});}return [...m.values()];},[stats]);
@@ -36,15 +36,16 @@ export default function ExtractionParty({wallets:activeWallets,onBack}:{wallets:
  if(stats.worstFumble)cards.push({key:"fumble",label:"PAPER HANDS RECEIPT",value:number(stats.worstFumble.value),quote:quoteLabel(stats.worstFumble.quote),caption:"Missed upside vs later wallet-observed trade, hindsight only"});
  for(const r of stats.replay)cards.push({key:"savings",label:"SHOULD'VE SAVED DAT",value:units(r.saved,r.decimals),quote:quoteLabel(r.mint),caption:"Counterfactual contributions, not LP yield"});
  const urlFor=(m?:Metric)=>{const u=new URL("https://wallet.lping.fun/extraction-party");u.searchParams.set("wallet",shareWallets.join(","));if(m&&!busy&&progress.loaded>0){u.searchParams.set("card",m.key);u.searchParams.set("value",m.value.replace(/,/g,""));u.searchParams.set("quote",m.quote);u.searchParams.set("loaded",String(progress.loaded));u.searchParams.set("found",String(progress.discovered));u.searchParams.set("from",oldest);u.searchParams.set("to",latest);}return u;};
- async function start(){
+ async function start(automatic=false){
   const addrs=[...new Set(walletInput.split(/[\s,]+/).filter(Boolean))];setError("");
   if(!addrs.length||addrs.some(a=>!isValidPubkey(a))){setError("Enter valid Solana public addresses (EOA/SWIG).");return;}
   if(!Number.isSafeInteger(page)||page<1||!Number.isSafeInteger(batch)||batch<1||!Number.isSafeInteger(limit)||limit<0){setError("Enter positive integer page/batch sizes and a nonnegative transaction budget.");return;}
   setBusy(true);setStarted(true);setShareWallets(addrs);setTxs([]);setProgress(initial);const c=new AbortController();ctl.current=c;
-  try {const result=await scanHistory({wallets:addrs,rpc,apiKey:apiKey.trim()||undefined,allowPublicFallback:fallback,authKind,pageSize:page,batchSize:batch,maxTransactions:limit,signal:c.signal,onProgress:setProgress,onPartial:setTxs});setTxs(result.transactions);setProgress(result.progress);}
+  try {const result=await scanHistory({wallets:addrs,rpc,apiKey:apiKey.trim()||undefined,allowPublicFallback:fallback,provider:automatic?"public":"holosol",authKind,pageSize:automatic?100:page,batchSize:automatic?5:batch,maxTransactions:automatic?100:limit,signal:c.signal,onProgress:setProgress,onPartial:setTxs});setTxs(result.transactions);setProgress(result.progress);}
   catch(e){setError(e instanceof Error?e.message:"History scan failed");}
   finally{ctl.current=null;setBusy(false);}
  }
+ useEffect(()=>{if(!autoStarted.current&&getPublicWallets()){autoStarted.current=true;void start(true);}},[]);
  async function share(m?:Metric){try{await navigator.clipboard.writeText(urlFor(m).href);setCopy(m?.key??"wallet");}catch{setCopy("failed");}}
  const n=(x:bigint)=>units(x,9)+" SOL";
  return <section className="ep-shell" aria-label="Extraction Party">
@@ -52,6 +53,7 @@ export default function ExtractionParty({wallets:activeWallets,onBack}:{wallets:
    <h1>EXTRACTION<br/><em>PARTY!</em></h1><p>Who ate your bags? Audit the tolls, the trades, and the savings you could have made.</p>
    <div className="ep-hero-pill">REAL RECEIPTS · ZERO SIGNATURES · NO FAIRY-TALE RETURNS</div>
   </header>
+  {getPublicWallets() && <div className="ep-coverage">Public address link starts a free 100-transaction quick scan. Choose a larger transaction budget or 0 for all history, and a funded Holosol session for uncapped historical reads. No billing occurs automatically.</div>}
   {shared.has("card") && <div className="ep-coverage">SHARED PUBLIC SNAPSHOT · values supplied by the calculated share link, not independently verified. Rerun the scan to verify the original wallet history. <a href={"/og/extraction.png?"+publicShareParams.toString()} target="_blank" rel="noreferrer">View share image ↗</a></div>}
   <form className="ep-panel ep-inputs" onSubmit={e=>{e.preventDefault();void start();}}>
    <label>Wallet address(es) <span>EOA + Swig smart account; comma-separated</span><textarea aria-label="Public wallet addresses" value={walletInput} onChange={e=>setWalletInput(e.target.value)} disabled={busy} rows={2} placeholder="Solana public address"/></label>
@@ -88,7 +90,7 @@ export default function ExtractionParty({wallets:activeWallets,onBack}:{wallets:
    <p>Contribution-only replay, time-ordered actual swaps at observed execution amounts. Existing LP-zap transactions excluded. Assumes eligible funding, lock availability, unchanged execution and no incremental rent/fees. Historical liquidity, fees, LP yield and execution feasibility not independently recovered; unknown, never projected. Does not claim these balances would exist today.</p>
   </article>
   <article className="ep-panel"><div className="ep-kicker">04 // PUBLIC RECEIPTS</div><h2>Send the receipts</h2><p>Share public wallet-address snapshots. Metrics are computed in your browser from the fetched sample; every public link discloses scope, and recipients can rerun the analysis. No automated posting.</p>
-   <div className="ep-share-grid">{cards.map((m,i)=><div className="ep-share" key={m.key+m.quote+i}><span>{m.label}</span><strong>{m.value} <small>{m.quote}</small></strong><small>{m.caption}</small><button type="button" disabled={busy} className="ep-small" onClick={()=>void share(m)}>{copy===m.key?"COPIED ✓":"COPY SHARE LINK"}</button><a href={busy?"#":urlFor(m).href} target="_blank" rel="noreferrer">Open OG card ↗</a></div>)}</div>
+   <div className="ep-share-grid">{cards.map((m,i)=><div className="ep-share" key={m.key+m.quote+i}><span>{m.label}</span><strong>{m.value} <small>{m.quote}</small></strong><small>{m.caption}</small><button type="button" disabled={busy} className="ep-small" onClick={()=>void share(m)}>{copy===m.key?"COPIED ✓":"COPY SHARE LINK"}</button><a href={busy?"#":"/og/extraction.png?"+urlFor(m).searchParams.toString()} target="_blank" rel="noreferrer">Open PNG card ↗</a></div>)}</div>
    <button type="button" disabled={busy} className="ep-small" onClick={()=>void share()}>{copy==="wallet"?"COPIED ✓":"COPY PUBLIC WALLET LINK"}</button>
    <button type="button" className="ep-small" onClick={()=>safeDownload("extraction-party-onchain-receipts.json",JSON.stringify({source:progress.source,wallets:shareWallets,coverage:progress,transactions:txs,summary:stats},(_,v)=>typeof v==="bigint"?v.toString():v,2),"application/json")}>EXPORT RECEIPTS ↓</button>
    <button type="button" className="ep-small" onClick={()=>setShowRows(!showRows)}>{showRows?"Hide":"Show"} transaction receipts</button>
